@@ -46,45 +46,34 @@ python3 "$SK/extract_figures.py" REPORT.pdf \
 - `figures.json` — manifest（`img` 指向干净版，`img_ctx` 指向溯源版，
   `description` 含图上方引出段落 `before` 和图注 `caption`，OCR补充字段 `ocr`）
 
-### Step 2.5 — OCR补充（仅扫描件/无文字层PDF）
-
-有文字层的 PDF，`description.before/caption` 已从文字层直接提取，跳过此步。
-无文字层（扫描件）或图片内文字需要识别时，用 paddleocr-text-recognition skill：
-
-```bash
-export PADDLEOCR_ACCESS_TOKEN=<token>   # 已写入 ~/.bashrc
-paddleocr api --model_type ocr \
-  --file_path figures/p196_f35.png \
-  --use_doc_unwarping False --use_doc_orientation_classify False \
-  --output ocr_p196_f35.json
-# 把 rec_texts 拼接写入 manifest 的 description.ocr 字段
-```
-
-**队列满（"任务提交队列已满"）时等1-2分钟重试**；个别图失败不阻塞整体流程，
-只影响该图的 ocr 字段留空。
-
 ### Step 3 — AI 视觉识别与数据提取（核心步骤）
 
 **对 `figures.json` 里的每张图，逐张用 `Read` 工具查看图片**，然后：
 
 1. **分类**（填 `type` 字段）：
-   - `"data_chart"` — 有坐标轴和数值的图表（柱状/折线/饼图/面积图/散点图）
-   - `"diagram"` — 示意图、框架图、流程图、产业链图、地图等（无可提取数值）
-   - `"table"` — 以图形形式呈现的数据表格
+   - `"data_chart"` — 有坐标轴和数值的图表（柱状/折线/饼图/面积图/散点图）→ 提取数值，Excel+PPT均复现
+   - `"table"` — 管线表、临床指南、治疗路径等可提取结构化行列的表格 → 提取表格，Excel+PPT均复现
+   - `"diagram"` — 示意图、机制图、框架图、产业链图（无可提取结构）→ 只嵌截图，不复现
 
 2. **命名**（填 `title` 字段，所有图都要填）：
    - 按图片实际内容起 5–15 字短名，如"英国Keadby电厂冷却塔"、"全球数据中心液冷市场规模"
    - 这是 Excel sheet 名和 PPT slide 标题的来源；caption 为空或仅为"数据来源：xxx"时尤其依赖它
    - 数据图用"主体+指标"格式（如"全球半导体市场销售额"），示意图/照片用"对象+类型"（如"数据中心液冷系统示意图"）
 
-2. **数据提取**（仅 `data_chart`，填 `chart_type` / `data` 字段）：
+3. **数据提取 — data_chart**（填 `chart_type` / `data` 字段）：
    - `chart_type`：`"bar"` / `"line"` / `"pie"` / `"area"` / `"scatter"`
    - `data.x_label`：X轴名称（如"年份"、"月份"）
    - `data.y_label`：Y轴名称（如"亿元"、"万辆"、"%"）
    - `data.series[]`：每个系列 `{"name": "...", "values": [...], "x": [...]}`
      - `x` 可省略；values 与 x 等长；饼图 name=类别名、values=[百分比]
 
-3. **标注提取质量**（填 `note` 字段）：
+3b. **表格提取 — table**（填 `table_data` 字段）：
+   - `table_data.headers`：表头列表，如 `["产品", "靶点", "适应症", "开发阶段"]`
+   - `table_data.rows`：二维数组，每行与表头等长，如 `[["IMC002", "CLDN18.2", "胃癌", "III期"], ...]`
+   - 管线表、临床指南治疗线、获批药物列表等，行列结构照原表提取
+   - 文字来自PDF文字层（`description`/图内标签），不确定的格子留空字符串
+
+4. **标注提取质量**（填 `note` 字段）：
    - 数值清晰可读：`"ok"`
    - 数值部分模糊/推断：`"partial — 2023年数值估读"`
    - 图片质量太差无法提取：`"unreadable"`
@@ -112,7 +101,10 @@ python3 "$SK/build_chart_excel.py" figures.json \
         --out 图表底稿.xlsx
 ```
 
-每张图对应一个 sheet。数据图表 sheet：左侧原始截图 + 右侧复现 Excel 图表 + 底部数据表格；示意图 sheet：仅原始截图 + 类型标注。
+每张图对应一个 sheet：
+- **data_chart**：左侧原始截图 + 右侧复现 Excel 原生图表 + 底部数据表格
+- **table**：左侧原始截图 + 右侧复现结构化表格（带表头样式）
+- **diagram**：仅原始截图 + 类型标注（不复现）
 
 ### Step 6 — 组装 PPT 存档
 
@@ -121,7 +113,11 @@ python3 "$SK/build_ppt.py" figures.json \
         --title "某研报·图表底稿" --out 图表底稿.pptx
 ```
 
-每张图一页：图片居左，数据图表右侧附数据摘要，底部注明图表类型和来源页码。
+每张图一页，**有复现图（matplotlib渲染）就放复现图，只有原图就放原图**：
+- data_chart：matplotlib 渲染的复现图表（bar/line/pie/area）
+- table：matplotlib 渲染的复现表格（带表头样式）
+- diagram：原PDF截图
+图片居左（7.5"），右侧为描述文字（`description.before` 引出段 + `caption` 资料来源），无复现图的 data_chart 另附数据摘要。
 
 ---
 
