@@ -397,12 +397,20 @@ def add_native_chart(slide, fig, left, top, width, height):
     except Exception:
         pass
 
-    # ── 网格线（python-pptx 高级 API）────────────────────────────
+    # ── 仿原图：关闭网格线和纵轴（原图无网格线/Y轴刻度） ──────────
     if ct not in ("pie",):
         try:
             va = chart.value_axis
-            va.major_gridlines.format.line.color.rgb = RGBColor(0xD0, 0xD0, 0xD0)
-            va.major_gridlines.format.line.width = Pt(0.5)
+            # 关闭网格线
+            va.has_major_gridlines = False
+            # 关闭纵轴刻度和轴线（delete=True 隐藏整个轴）
+            from pptx.oxml.ns import qn as _qn
+            vax_el = va._element
+            del_el = vax_el.find(_qn('c:delete'))
+            if del_el is None:
+                from lxml import etree as _et
+                del_el = _et.SubElement(vax_el, _qn('c:delete'))
+            del_el.set('val', '1')
         except Exception:
             pass
 
@@ -423,17 +431,29 @@ def add_native_chart(slide, fig, left, top, width, height):
     except Exception:
         pass
 
-    if ct != "pie":
+    # ── 仿原图：关闭网格线和纵轴刻度/轴线；单位标签保留在图表左上角 ──
+    # 原图：无Y轴刻度线、无网格线，左上角有单位文字（如"十亿美元"）
+    if ct not in ("pie",):
         try:
-            chart.category_axis.has_title = True
-            chart.category_axis.axis_title.text_frame.text = \
-                t2s(data.get("x_label", ""))
-            chart.value_axis.has_title = True
-            chart.value_axis.axis_title.text_frame.text = \
-                t2s(data.get("y_label", ""))
+            va = chart.value_axis
+            va.has_major_gridlines = False
+            # 隐藏纵轴（刻度+轴线），仿原图
+            va.visible = False
         except Exception:
             pass
-    chart.has_legend = len(series) > 1
+
+    # 坐标轴单位改由标题注释（原图左上角单位文字）
+    # → 删掉轴标题，改在chart标题后追加单位
+    if ct != "pie":
+        try:
+            y_unit = t2s(data.get("y_label", ""))
+            if y_unit:
+                # 把单位插到图表标题（由右侧 add_text 展示，不加到图表本身）
+                pass
+            chart.category_axis.has_title = False
+            chart.value_axis.has_title = False
+        except Exception:
+            pass
     # 图例文字简体（通过 legend XML 注入）
     if chart.has_legend:
         try:
