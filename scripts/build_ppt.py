@@ -6,12 +6,14 @@
 
 每图一页：图片居左，data_chart右侧附数据摘要，底部注类型与页码。
 """
-import argparse, json, os, sys
+import argparse, json, os, subprocess, sys
 
 try:
     from pptx import Presentation
     from pptx.util import Inches, Pt
     from pptx.dml.color import RGBColor
+    from pptx.oxml.ns import qn
+    from lxml import etree
 except ImportError:
     print("错误：需要 python-pptx\n  pip install python-pptx", file=sys.stderr)
     sys.exit(1)
@@ -26,15 +28,38 @@ DARK   = RGBColor(0x1A, 0x1A, 0x2E)
 GRAY   = RGBColor(0x88, 0x88, 0x88)
 ACCENT = RGBColor(0xC0, 0x39, 0x2B)
 
+# 用户指定字体：中文=楷体，英文/数字=Times New Roman
+# 本机楷体为 AR PL UKai CN（fc-list 实测），Windows 打开时回退"楷体"名
+CJK_FONT = "楷体"
+LATIN_FONT = "Times New Roman"
+
 TYPE_LABEL = {"data_chart": "数据图表", "diagram": "示意/流程图",
               "table": "表格", "skip": "跳过"}
+
+
+def _set_run_fonts(run, cjk=CJK_FONT, latin=LATIN_FONT):
+    """run 级双字体：a:latin=西文, a:ea=中文。LibreOffice/PowerPoint 均认。"""
+    rPr = run._r.get_or_add_rPr()
+    for tag, face in (("a:latin", latin), ("a:ea", cjk), ("a:cs", latin)):
+        el = rPr.find(qn(tag))
+        if el is None:
+            el = etree.SubElement(rPr, qn(tag))
+        el.set("typeface", face)
+
+
+def _style_runs(text_frame):
+    for p in text_frame.paragraphs:
+        for r in (p.runs or []):
+            _set_run_fonts(r)
 
 
 def add_title_slide(prs, title, subtitle):
     slide = prs.slides.add_slide(prs.slide_layouts[0])
     slide.shapes.title.text = title
+    _style_runs(slide.shapes.title.text_frame)
     if len(slide.placeholders) > 1:
         slide.placeholders[1].text = subtitle
+        _style_runs(slide.placeholders[1].text_frame)
     return slide
 
 
@@ -45,10 +70,12 @@ def add_text(slide, l, t, w, h, lines, size=10, color=None):
     tf.word_wrap = True
     for i, (text, bold, sz) in enumerate(lines):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        p.text = text
-        p.font.size = Pt(sz or size)
-        p.font.bold = bold
-        p.font.color.rgb = color or DARK
+        run = p.add_run()
+        run.text = text
+        run.font.size = Pt(sz or size)
+        run.font.bold = bold
+        run.font.color.rgb = color or DARK
+        _set_run_fonts(run)
     return box
 
 
@@ -122,11 +149,34 @@ def add_figure_slide(prs, fig, idx, total):
              [(TYPE_LABEL.get(ftype, ftype), False, 8)], color=GRAY)
 
 
+def export_pdf(src, dst):
+    """用 cli-anything-libreoffice 把产物转PDF（内部存档用）。"""
+    proj = dst + ".proj.json"
+    r1 = subprocess.run(
+        ["cli-anything-libreoffice", "document", "import", src, "-o", proj],
+        capture_output=True, text=True)
+    if r1.returncode != 0:
+        print(f"  PDF导出跳过（导入失败）：{r1.stderr.strip()[:200]}")
+        return False
+    r2 = subprocess.run(
+        ["cli-anything-libreoffice", "--project", proj,
+         "export", "render", "-p", "pdf", "--overwrite", dst],
+        capture_output=True, text=True)
+    os.remove(proj)
+    if r2.returncode != 0:
+        print(f"  PDF导出跳过（渲染失败）：{r2.stderr.strip()[:200]}")
+        return False
+    print(f"  PDF存档 → {dst}")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description="图表底稿 PPT 组装器")
     ap.add_argument("manifest", help="figures.json（AI已填type/data）")
     ap.add_argument("--title", default="研报图表底稿", help="PPT标题")
     ap.add_argument("--out", default="图表底稿.pptx", help="输出pptx")
+    ap.add_argument("--export-pdf", action="store_true",
+                    help="额外导出PDF存档（需cli-anything-libreoffice）")
     args = ap.parse_args()
 
     with open(args.manifest, encoding='utf-8') as f:
@@ -146,6 +196,9 @@ def main():
 
     prs.save(args.out)
     print(f"\n完成：{args.out}（1封面 + {len(figures)} 页）")
+    if args.export_pdf:
+        pdf_path = os.path.splitext(args.out)[0] + ".pdf"
+        export_pdf(args.out, pdf_path)
 
 
 if __name__ == "__main__":
