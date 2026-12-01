@@ -279,6 +279,7 @@ def add_native_chart(slide, fig, left, top, width, height):
 
     ct = fig.get("chart_type") or "bar"
     ct_map = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED,
+              "stacked_bar": XL_CHART_TYPE.COLUMN_STACKED,
               "line": XL_CHART_TYPE.LINE,
               "pie": XL_CHART_TYPE.PIE,
               "area": XL_CHART_TYPE.AREA}

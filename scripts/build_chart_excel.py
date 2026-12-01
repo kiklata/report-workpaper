@@ -122,14 +122,21 @@ def _render_three_line_table(ws, start_col, start_row, headers, rows, label="复
 def make_chart(ws, fig, dr, dc, n_rows, n_series):
     """dr/dc = 数据表头所在行列；返回openpyxl图表对象。"""
     chart_type = fig.get("chart_type") or "bar"
-    cls = {"bar": BarChart, "line": LineChart,
-           "pie": PieChart, "area": AreaChart}.get(chart_type, BarChart)
-    ch = cls()
+    # stacked_bar → BarChart with grouping="stacked"
+    if chart_type == "stacked_bar":
+        ch = BarChart()
+        ch.type = "col"
+        ch.grouping = "stacked"
+        ch.overlap = 100
+    else:
+        cls = {"bar": BarChart, "line": LineChart,
+               "pie": PieChart, "area": AreaChart}.get(chart_type, BarChart)
+        ch = cls()
     ch.style = 10
     ch.width, ch.height = 16, 9.5
 
     data = fig.get("data") or {}
-    if chart_type != "pie":
+    if chart_type not in ("pie",):
         ch.y_axis.title = data.get("y_label", "")
         ch.x_axis.title = data.get("x_label", "")
         ch.x_axis.delete = False
@@ -142,7 +149,7 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
         title = ws.cell(row=dr, column=col).value or f"系列{s+1}"
         ch.series.append(Series(ref, title_from_data=False, title=title))
 
-    if chart_type != "pie" and n_rows:
+    if chart_type not in ("pie",) and n_rows:
         xref = Reference(ws, min_col=dc, max_col=dc,
                          min_row=dr + 1, max_row=dr + n_rows)
         ch.set_categories(xref)
