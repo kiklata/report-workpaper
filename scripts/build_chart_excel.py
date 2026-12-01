@@ -167,14 +167,20 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
             from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
         except Exception:
             pass
-    # 单位写入图表标题（左上角仿原图效果）
+    # 单位写入图表标题（左上角仿原图效果，9pt小字）
     y_unit = data.get("y_label", "")
     if y_unit and chart_type not in ("pie",):
         try:
-            ch.title = y_unit
-            ch.title.tx.rich.paragraphs[0].runs[0].font.size = 90000  # 9pt
+            from openpyxl.chart.title import Title
+            from openpyxl.chart.text import Text, RichText
+            from openpyxl.drawing.text import (Paragraph, ParagraphProperties,
+                                               CharacterProperties, RegularTextRun)
+            rtp = CharacterProperties(sz=900)  # 9pt
+            run = RegularTextRun(rPr=rtp, t=y_unit)
+            para = Paragraph(pPr=ParagraphProperties(defRPr=rtp), r=[run])
+            ch.title = Title(tx=Text(rich=RichText(p=[para])))
         except Exception:
-            pass
+            ch.title = y_unit  # fallback：纯字符串
 
     for s in range(n_series):
         col = dc + 1 + s
@@ -219,11 +225,17 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
     except Exception:
         pass
 
-    # 数据标签
+    # 数据标签：只显示数值，明确关掉类目名/系列名/百分比
     try:
         from openpyxl.chart.label import DataLabelList
         ch.dLbls = DataLabelList()
         ch.dLbls.showVal = True
+        ch.dLbls.showCatName = False   # 不显示类目名（如"2029E"）
+        ch.dLbls.showSerName = False   # 不显示系列名（如"全球胃癌..."）
+        ch.dLbls.showPercent = False
+        ch.dLbls.showBubbleSize = False
+        ch.dLbls.showLegendKey = False
+        ch.dLbls.separator = None
     except Exception:
         pass
     return ch
