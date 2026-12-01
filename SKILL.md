@@ -43,7 +43,25 @@ python3 "$SK/extract_figures.py" REPORT.pdf \
 产出两个目录和一个 manifest：
 - `figures/` — 干净版截图（仅图表区域，用于AI读取和Excel复现）
 - `figures_ctx/` — 溯源版截图（整页含页眉/页脚/页码/logo，证明图出自哪份文件）
-- `figures.json` — manifest（`img` 指向干净版，`img_ctx` 指向溯源版）
+- `figures.json` — manifest（`img` 指向干净版，`img_ctx` 指向溯源版，
+  `description` 含图上方引出段落 `before` 和图注 `caption`，OCR补充字段 `ocr`）
+
+### Step 2.5 — OCR补充（仅扫描件/无文字层PDF）
+
+有文字层的 PDF，`description.before/caption` 已从文字层直接提取，跳过此步。
+无文字层（扫描件）或图片内文字需要识别时，用 paddleocr-text-recognition skill：
+
+```bash
+export PADDLEOCR_ACCESS_TOKEN=<token>   # 已写入 ~/.bashrc
+paddleocr api --model_type ocr \
+  --file_path figures/p196_f35.png \
+  --use_doc_unwarping False --use_doc_orientation_classify False \
+  --output ocr_p196_f35.json
+# 把 rec_texts 拼接写入 manifest 的 description.ocr 字段
+```
+
+**队列满（"任务提交队列已满"）时等1-2分钟重试**；个别图失败不阻塞整体流程，
+只影响该图的 ocr 字段留空。
 
 ### Step 3 — AI 视觉识别与数据提取（核心步骤）
 

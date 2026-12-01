@@ -106,9 +106,13 @@ def add_figure_slide(prs, fig, idx, total):
     add_text(slide, 11.9, 0.45, 1.1, 0.4,
              [(f"{idx}/{total}", False, 9)], color=GRAY)
 
-    # 图片（data_chart 左侧 7.2"，diagram 居中放大 11.5"）
+    # 图片（data_chart/有描述 左侧 7.5"，diagram无描述 居中放大）
+    has_desc = bool((fig.get("description") or {}).get("before") or
+                    (fig.get("description") or {}).get("caption"))
+    right_panel = (ftype == "data_chart") or has_desc
+
     if img and os.path.exists(img):
-        img_w_in = 7.2 if ftype == "data_chart" else 11.5
+        img_w_in = 7.5 if right_panel else 11.5
         try:
             if HAS_PIL:
                 with PILImage.open(img) as im:
@@ -122,38 +126,67 @@ def add_figure_slide(prs, fig, idx, total):
             if img_h > max_h:
                 img_h = max_h
                 img_w = int(img_h / aspect)
-            left = Inches(0.35) if ftype == "data_chart" else \
+            left = Inches(0.35) if right_panel else \
                    int((13.33 - img_w / 914400) / 2 * 914400)
             slide.shapes.add_picture(img, left, Inches(0.85), img_w, img_h)
         except Exception:
             slide.shapes.add_picture(img, Inches(0.35), Inches(0.85),
-                                     Inches(7.2))
+                                     Inches(7.5))
 
-    # 数据摘要（右侧）
-    if ftype == "data_chart":
-        data = fig.get("data") or {}
-        series = data.get("series") or []
-        lines = [(f"类型：{fig.get('chart_type', '?')}", True, 12)]
-        if data.get("x_label") or data.get("y_label"):
-            lines.append((f"X：{data.get('x_label','')}  Y：{data.get('y_label','')}",
-                          False, 10))
-        lines.append(("", False, 8))
-        for s in series[:8]:
-            name = s.get("name", "")
-            vals = s.get("values") or []
-            xs = s.get("x") or []
-            if xs:
-                pairs = "  ".join(f"{xs[i]}:{vals[i]}"
-                                  for i in range(min(6, len(vals))))
-            else:
-                pairs = "  ".join(str(v) for v in vals[:6])
-            more = " …" if len(vals) > 6 else ""
-            lines.append((f"● {name or '—'}", True, 10))
-            lines.append((pairs + more, False, 9))
-        note = fig.get("note", "")
-        if note and note != "ok":
-            lines.append((f"备注：{note}", False, 9))
-        add_text(slide, 8.0, 0.95, 4.9, 6.0, lines)
+    # 右侧文字栏（描述 + 可选数据摘要）
+    if right_panel:
+        desc = fig.get("description") or {}
+        lines = []
+
+        # 描述文字（before）
+        before = (desc.get("before") or "").strip()
+        if before:
+            # 截断过长文字，按换行分段
+            for para in before.split('\n')[:4]:
+                para = para.strip()
+                if para:
+                    lines.append((para[:200], False, 10))
+            lines.append(("", False, 6))
+
+        # 图注 / 资料来源
+        caption_line = (desc.get("caption") or "").strip()
+        if caption_line:
+            lines.append((caption_line[:160], False, 9))
+            lines.append(("", False, 6))
+
+        # OCR补充（扫描件）
+        ocr_text = (desc.get("ocr") or "").strip()
+        if ocr_text:
+            lines.append(("【OCR识别】", True, 9))
+            for t in ocr_text.split('\n')[:6]:
+                if t.strip():
+                    lines.append((t.strip()[:180], False, 9))
+            lines.append(("", False, 6))
+
+        # 数据摘要（data_chart时）
+        if ftype == "data_chart":
+            data = fig.get("data") or {}
+            series = data.get("series") or []
+            lines.append((f"图表类型：{fig.get('chart_type', '?')}  "
+                          f"X：{data.get('x_label','')}  Y：{data.get('y_label','')}", True, 10))
+            lines.append(("", False, 5))
+            for s in series[:6]:
+                name = s.get("name", "")
+                vals = s.get("values") or []
+                xs = s.get("x") or []
+                if vals and vals[0] is not None:
+                    pairs = "  ".join(f"{xs[i]}:{vals[i]}" for i in range(min(5, len(vals)))
+                                      if vals[i] is not None)
+                    more = " …" if len(vals) > 5 else ""
+                    lines.append((f"● {name or '—'}", True, 10))
+                    lines.append((pairs + more, False, 9))
+            note = fig.get("note", "")
+            if note and note != "ok":
+                lines.append(("", False, 5))
+                lines.append((f"备注：{note[:120]}", False, 9))
+
+        if lines:
+            add_text(slide, 8.1, 0.85, 4.9, 6.3, lines)
 
     # 底部类型角标
     add_text(slide, 11.4, 7.05, 1.6, 0.35,
