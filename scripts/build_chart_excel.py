@@ -151,15 +151,46 @@ def build_data_sheet(wb, fig, idx):
         ws.row_dimensions[r].height = 15
     insert_img(ws, img, "A2", max_w=460)
 
-    # 示意图/表格：只有截图，写类型标注后返回
-    if ftype != "data_chart":
-        type_label = {"diagram": "示意图/流程图（无可复现数值数据）",
-                     "table": "数据表格（见原文）",
-                     "skip": "已跳过"}.get(ftype, ftype)
+    # 示意图：只有截图，写类型标注
+    if ftype == "diagram":
         ws.cell(row=IMG_ROWS + 2, column=1,
-                value=f"类型：{type_label}").font = NOTE_FONT
+                value="类型：示意图/流程图（无可复现内容）").font = NOTE_FONT
         if note and note != "ok":
             ws.cell(row=IMG_ROWS + 3, column=1,
+                    value=f"备注：{note}").font = NOTE_FONT
+        return
+
+    # table 类型（管线表/临床指南/治疗路径等）：结构化表格复现
+    if ftype == "table":
+        td = fig.get("table_data") or {}
+        headers = td.get("headers") or []
+        rows = td.get("rows") or []
+        if not headers or not rows:
+            ws.cell(row=IMG_ROWS + 2, column=1,
+                    value="类型：表格（未提取结构化数据，见原图）").font = NOTE_FONT
+            return
+        # 右侧复现表格标题带
+        header_cell(ws, 1, CHART_COL, "复现表格",
+                    fill=BLUE_FILL, span_end_col=CHART_COL + max(len(headers), 4) - 1)
+        tr = 2
+        for c, h in enumerate(headers):
+            cell = ws.cell(row=tr, column=CHART_COL + c, value=str(h))
+            cell.font = Font(bold=True, color="FFFFFF", size=10)
+            cell.fill = BLUE_FILL
+            cell.border = THIN_BDR
+            cell.alignment = Alignment(wrap_text=True, vertical="center",
+                                       horizontal="center")
+        for r_i, row in enumerate(rows):
+            for c_i, v in enumerate(row):
+                cell = ws.cell(row=tr + 1 + r_i, column=CHART_COL + c_i,
+                               value=v if v is not None else "")
+                cell.border = THIN_BDR
+                cell.alignment = Alignment(wrap_text=True, vertical="center")
+        # 列宽
+        for c in range(CHART_COL, CHART_COL + len(headers)):
+            ws.column_dimensions[get_column_letter(c)].width = 18
+        if note and note != "ok":
+            ws.cell(row=tr + 1 + len(rows) + 2, column=CHART_COL,
                     value=f"备注：{note}").font = NOTE_FONT
         return
 

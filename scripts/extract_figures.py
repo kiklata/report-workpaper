@@ -116,17 +116,17 @@ def parse_pages(spec, total):
 def _extract_description(page, blocks, clip_y0, intro_text, cap_text, src_text):
     """提取图片对应的描述文字：
     - before: 引出段（下图说明…）或图上方最近正文段
-    - caption: 图注/资料来源行
-    - ocr: 留空，由外部 PaddleOCR 补充（扫描件用）
+    - caption: 资料来源行（引出句已在before里，不重复）
     """
-    # 1. before: 优先用「下图」引出句；否则取图上方最近正文段（最多3句）
+    # 1. before: 优先用「下图」引出句；否则取图上方最近正文段（最多2段）
     if intro_text:
         before = intro_text.strip()
     else:
-        # 找 clip_y0 上方的正文段落（排除页眉/免责/页码）
-        SKIP_RE = re.compile(r'(本文件為草擬本|本文件为草稿|免責聲明|免责声明|– \d+ –|\d+ / \d+)')
+        SKIP_RE = re.compile(
+            r'(本文件為草擬本|本文件为草稿|免責聲明|免责声明|– \d+ –|\d+ / \d+|'
+            r'^[–\-—\d\s]+$)')
         candidates = []
-        for b in sorted(blocks, key=lambda x: -x[1]):  # 按y0降序
+        for b in sorted(blocks, key=lambda x: -x[1]):
             if b[6] != 0: continue
             by0, by1, bt = b[1], b[3], b[4].strip()
             if by1 > clip_y0 + 2: continue
@@ -135,15 +135,16 @@ def _extract_description(page, blocks, clip_y0, intro_text, cap_text, src_text):
             if len(candidates) >= 2: break
         before = '\n'.join(reversed(candidates))
 
-    # 2. caption: 图注行 + 资料来源行
+    # 2. caption: 仅资料来源行（+图注若与before不同）
     parts = []
-    if cap_text and not SOURCE_RE.match(cap_text.strip()):
+    if cap_text and not SOURCE_RE.match(cap_text.strip()) and \
+       cap_text.strip()[:30] not in before:
         parts.append(cap_text.strip().split('\n')[0][:120])
     if src_text:
         parts.append(src_text.strip().split('\n')[0][:120])
     caption = '  '.join(parts)
 
-    return {"before": before[:600], "caption": caption, "ocr": ""}
+    return {"before": before[:600], "caption": caption}
 
 
 def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):

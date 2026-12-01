@@ -6,7 +6,34 @@
 
 每图一页：图片居左，data_chart右侧附数据摘要，底部注类型与页码。
 """
-import argparse, json, os, re, subprocess, sys
+import argparse, json, os, re, sys, tempfile
+
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+    from matplotlib.patches import Rectangle
+    HAS_MPL = True
+except ImportError:
+    HAS_MPL = False
+
+# CJK 字体（Linux: Noto Sans CJK）
+def _cjk_font():
+    for fp in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+               "/System/Library/Fonts/PingFang.ttc"):
+        if os.path.exists(fp):
+            return fp
+    return None
+
+
+def _mpl_setup():
+    fp = _cjk_font()
+    if fp:
+        font_manager.fontManager.addfont(fp)
+        prop = font_manager.FontProperties(fname=fp)
+        plt.rcParams["font.family"] = prop.get_name()
+    plt.rcParams["axes.unicode_minus"] = False
 
 try:
     from pptx import Presentation
@@ -90,12 +117,13 @@ def add_text(slide, l, t, w, h, lines, size=10, color=None):
     return box
 
 
-def add_figure_slide(prs, fig, idx, total):
+def add_figure_slide(prs, fig, idx, total, chart_png=None):
     slide = prs.slides.add_slide(prs.slide_layouts[6])  # blank
     cap = _slide_title(fig)
     page = fig.get("page", "")
     ftype = fig.get("type") or "diagram"
-    img = fig.get("img", "")
+    # 有复现图表PNG时优先用，否则用原图
+    img = chart_png or fig.get("img", "")
 
     # 标题
     add_text(slide, 0.35, 0.15, 11.5, 0.6,
@@ -154,17 +182,10 @@ def add_figure_slide(prs, fig, idx, total):
             lines.append((caption_line[:160], False, 9))
             lines.append(("", False, 6))
 
-        # OCR补充（扫描件）
-        ocr_text = (desc.get("ocr") or "").strip()
-        if ocr_text:
-            lines.append(("【OCR识别】", True, 9))
-            for t in ocr_text.split('\n')[:6]:
-                if t.strip():
-                    lines.append((t.strip()[:180], False, 9))
-            lines.append(("", False, 6))
+        # OCR补充已删除（PDF有文字层，直接提取即可）
 
-        # 数据摘要（data_chart时）
-        if ftype == "data_chart":
+        # 数据摘要（data_chart且无复现图时显示；有复现图时图已包含数据）
+        if ftype == "data_chart" and not chart_png:
             data = fig.get("data") or {}
             series = data.get("series") or []
             lines.append((f"图表类型：{fig.get('chart_type', '?')}  "
@@ -193,25 +214,121 @@ def add_figure_slide(prs, fig, idx, total):
              [(TYPE_LABEL.get(ftype, ftype), False, 8)], color=GRAY)
 
 
-def export_pdf(src, dst):
-    """用 cli-anything-libreoffice 把产物转PDF（内部存档用）。"""
-    proj = dst + ".proj.json"
-    r1 = subprocess.run(
-        ["cli-anything-libreoffice", "document", "import", src, "-o", proj],
-        capture_output=True, text=True)
-    if r1.returncode != 0:
-        print(f"  PDF导出跳过（导入失败）：{r1.stderr.strip()[:200]}")
-        return False
-    r2 = subprocess.run(
-        ["cli-anything-libreoffice", "--project", proj,
-         "export", "render", "-p", "pdf", "--overwrite", dst],
-        capture_output=True, text=True)
-    os.remove(proj)
-    if r2.returncode != 0:
-        print(f"  PDF导出跳过（渲染失败）：{r2.stderr.strip()[:200]}")
-        return False
-    print(f"  PDF存档 → {dst}")
-    return True
+def render_chart_png(fig, outdir):
+    """用 matplotlib 从 manifest data 渲染复现图表PNG。
+    返回PNG路径；无数据或渲染失败返回 None。
+    """
+    if not HAS_MPL:
+        return None
+    ftype = fig.get("type")
+    if ftype != "data_chart":
+        return None
+    data = fig.get("data") or {}
+    series = data.get("series") or []
+    # 所有series都无有效数值则跳过
+    if not series or not any(
+            any(v is not None for v in (s.get("values") or [])) for s in series):
+        return None
+
+    _mpl_setup()
+    try:
+        figm, ax = plt.subplots(figsize=(9, 5.2), dpi=150)
+        ct = fig.get("chart_type") or "bar"
+        x_vals = None
+        for s in series:
+            if s.get("x"):
+                x_vals = s["x"]; break
+
+        all_vals = []
+        for s in series:
+            for v in (s.get("values") or []):
+                if v is not None:
+                    all_vals.append(v)
+        if not all_vals:
+            plt.close(figm); return None
+        n = max(len(s.get("values") or []) for s in series)
+        idx = list(range(n))
+        labels = [str(x_vals[i]) if x_vals and i < len(x_vals) else str(i + 1)
+                  for i in range(n)]
+
+        width = 0.8 / max(1, len(series))
+        for si, s in enumerate(series):
+            vals = s.get("values") or []
+            vs = [v if v is not None else 0 for v in vals]
+            offs = [(i + si * width) for i in range(n)]
+            if ct == "line":
+                ax.plot(labels, vs, marker="o", label=s.get("name", ""))
+            elif ct == "pie":
+                # 饼图只支持单系列
+                if si == 0:
+                    ax.pie(vs, labels=[x_vals[i] if x_vals and i < len(x_vals)
+                                       else s.get("name", "") for i in range(n)],
+                           autopct="%1.1f%%")
+                    ax.axis("equal")
+            else:  # bar / area
+                offs = [i + si * width - 0.4 + width/2 for i in range(n)]
+                if ct == "area":
+                    ax.fill_between(range(n), vs, alpha=0.5, label=s.get("name", ""))
+                else:
+                    ax.bar(offs, vs, width=width * 0.9, label=s.get("name", ""))
+
+        if ct != "pie":
+            if len(series) > 1:
+                ax.legend(fontsize=9)
+            ax.set_xlabel(data.get("x_label", ""), fontsize=11)
+            ax.set_ylabel(data.get("y_label", ""), fontsize=11)
+            ax.set_title(fig.get("title", ""), fontsize=13)
+            ax.grid(axis="y", alpha=0.3)
+            if ct == "bar":
+                ax.set_xticks([(i + width * (len(series)-1) / 2) for i in range(n)])
+                ax.set_xticklabels(labels, rotation=45 if len(labels) > 8 else 0,
+                                   fontsize=9)
+
+        out = os.path.join(outdir, f"{fig['id']}_repro.png")
+        figm.tight_layout()
+        figm.savefig(out, bbox_inches="tight", facecolor="white")
+        plt.close(figm)
+        return out
+    except Exception as e:
+        try: plt.close("all")
+        except Exception: pass
+        return None
+
+
+def render_table_png(fig, outdir):
+    """用 matplotlib 把 table_data 渲染为表格PNG，供PPT嵌入。"""
+    if not HAS_MPL:
+        return None
+    if fig.get("type") != "table":
+        return None
+    td = fig.get("table_data") or {}
+    headers = td.get("headers") or []
+    rows = td.get("rows") or []
+    if not headers or not rows:
+        return None
+    _mpl_setup()
+    try:
+        fig_m, ax = plt.subplots(figsize=(11, max(2.5, len(rows) * 0.45 + 0.8)), dpi=150)
+        ax.axis("off")
+        t = ax.table(cellText=[[str(v or "") for v in row] for row in rows],
+                     colLabels=headers, loc="center", cellLoc="center")
+        t.auto_set_font_size(False)
+        t.set_fontsize(10)
+        t.scale(1, 1.5)
+        # 表头背景色
+        for c in range(len(headers)):
+            t[(0, c)].set_facecolor("#2C3E7A")
+            t[(0, c)].set_text_props(color="white", fontweight="bold")
+        ax.set_title(fig.get("title", ""), fontsize=13, pad=8)
+        fig_m.tight_layout()
+        out = os.path.join(outdir, f"{fig['id']}_repro.png")
+        fig_m.savefig(out, bbox_inches="tight", facecolor="white")
+        plt.close(fig_m)
+        return out
+    except Exception:
+        try: plt.close("all")
+        except Exception: pass
+        return None
 
 
 def main():
@@ -219,8 +336,6 @@ def main():
     ap.add_argument("manifest", help="figures.json（AI已填type/data）")
     ap.add_argument("--title", default="研报图表底稿", help="PPT标题")
     ap.add_argument("--out", default="图表底稿.pptx", help="输出pptx")
-    ap.add_argument("--export-pdf", action="store_true",
-                    help="额外导出PDF存档（需cli-anything-libreoffice）")
     args = ap.parse_args()
 
     with open(args.manifest, encoding='utf-8') as f:
@@ -228,21 +343,32 @@ def main():
     figures = [x for x in manifest.get("figures", [])
                if (x.get("type") or "") != "skip"]
 
+    # 用 matplotlib 直接渲染复现图表/表格 PNG
+    tmpdir = tempfile.mkdtemp(prefix="ppt_charts_")
+    reproduced = {}
+    for fig in figures:
+        png = render_chart_png(fig, tmpdir) or render_table_png(fig, tmpdir)
+        if png:
+            reproduced[fig["id"]] = png
+
     prs = Presentation()
     prs.slide_width = Inches(13.33)
     prs.slide_height = Inches(7.5)
 
     add_title_slide(prs, args.title,
-                    f"共 {len(figures)} 个图表 · 内部存档 · {__doc__.splitlines()[0]}")
+                    f"共 {len(figures)} 个图表 · 内部存档")
+    n_repro = 0
     for idx, fig in enumerate(figures, 1):
-        add_figure_slide(prs, fig, idx, len(figures))
-        print(f"  [{idx}/{len(figures)}] {fig.get('caption', '')[:50]}")
+        chart_png = reproduced.get(fig.get("id"))
+        if chart_png:
+            n_repro += 1
+        add_figure_slide(prs, fig, idx, len(figures), chart_png)
+        flag = "[复现图] " if chart_png else ""
+        print(f"  [{idx}/{len(figures)}] {flag}{fig.get('title', '')[:50]}")
 
     prs.save(args.out)
-    print(f"\n完成：{args.out}（1封面 + {len(figures)} 页）")
-    if args.export_pdf:
-        pdf_path = os.path.splitext(args.out)[0] + ".pdf"
-        export_pdf(args.out, pdf_path)
+    import shutil; shutil.rmtree(tmpdir, ignore_errors=True)
+    print(f"\n完成：{args.out}（1封面 + {len(figures)} 页，{n_repro}页用复现图表）")
 
 
 if __name__ == "__main__":
