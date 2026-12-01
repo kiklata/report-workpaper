@@ -39,17 +39,23 @@ def _make_ln(tag, w_pt, color=_TBL_COLOR):
 
 
 def _cell_borders(cell, top=0.0, bottom=0.0, left=0.0, right=0.0):
-    """设置单元格四边框（直接写 tcPr XML）。"""
+    """设置单元格四边框（直接写 tcPr XML）。
+    OOXML DrawingML schema 规定 lnL/lnR/lnT/lnB 顺序必须严格按此顺序，
+    否则 PowerPoint 解析失败，导致整列/整行/整表不可见。
+    用 append() 按正确顺序追加，不用 insert(0)。
+    """
     tc = cell._tc
     tcPr = tc.find(qn("a:tcPr"))
     if tcPr is None:
         tcPr = etree.SubElement(tc, qn("a:tcPr"))
+    # 清除已有边框
     for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
         for el in tcPr.findall(qn(tag)):
             tcPr.remove(el)
+    # 按 schema 顺序 append：lnL → lnR → lnT → lnB
     for tag, w in (("a:lnL", left), ("a:lnR", right),
                    ("a:lnT", top),  ("a:lnB", bottom)):
-        tcPr.insert(0, _make_ln(tag, w))
+        tcPr.append(_make_ln(tag, w))
 
 try:
     from PIL import Image as PILImage
