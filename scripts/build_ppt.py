@@ -235,6 +235,12 @@ def add_figure_slide(prs, fig, idx, total):
             slide, fig,
             Inches(right_l), repro_top,
             Inches(right_w), chart_h)
+        # 单位标签：叠加在图表左上角（仿原图"十亿美元"样式）
+        if repro_ok:
+            y_unit = t2s((fig.get("data") or {}).get("y_label", ""))
+            if y_unit:
+                add_text(slide, right_l, right_t / 2 + repro_top / 914400 - 0.22,
+                         1.8, 0.28, [(y_unit, False, 8)], color=GRAY)
         if has_cagr and repro_ok:
             cagr_rows = td["rows"]
             n_cols = len(td["headers"])
@@ -397,20 +403,35 @@ def add_native_chart(slide, fig, left, top, width, height):
     except Exception:
         pass
 
-    # ── 仿原图：关闭网格线和纵轴（原图无网格线/Y轴刻度） ──────────
+    # ── 仿原图：关闭网格线、隐藏纵轴；X轴去刻度线、标签水平不倾斜 ──
     if ct not in ("pie",):
         try:
+            # 纵轴
             va = chart.value_axis
-            # 关闭网格线
             va.has_major_gridlines = False
-            # 关闭纵轴刻度和轴线（delete=True 隐藏整个轴）
+            va.visible = False
+            # 横轴：去掉刻度线，标签对齐不旋转
+            ca = chart.category_axis
+            ca.has_major_gridlines = False
+            ca.tick_mark_skip = 1       # 不跳过标签
+            # 通过XML设置刻度线为none和标签不旋转(rot=0)
             from pptx.oxml.ns import qn as _qn
-            vax_el = va._element
-            del_el = vax_el.find(_qn('c:delete'))
-            if del_el is None:
-                from lxml import etree as _et
-                del_el = _et.SubElement(vax_el, _qn('c:delete'))
-            del_el.set('val', '1')
+            from lxml import etree as _et
+            cax_el = ca._element
+            # 主刻度线=none
+            for tick_tag in ('c:majorTickMark', 'c:minorTickMark'):
+                el = cax_el.find(_qn(tick_tag))
+                if el is None:
+                    el = _et.SubElement(cax_el, _qn(tick_tag))
+                el.set('val', 'none')
+            # 轴标签不旋转：txPr → bodyPr rot=0
+            txPr_ax = cax_el.find(_qn('c:txPr'))
+            if txPr_ax is None:
+                txPr_ax = _et.SubElement(cax_el, _qn('c:txPr'))
+            bodyPr = txPr_ax.find(_qn('a:bodyPr'))
+            if bodyPr is None:
+                bodyPr = _et.SubElement(txPr_ax, _qn('a:bodyPr'))
+            bodyPr.set('rot', '0')    # rot=0 → 水平
         except Exception:
             pass
 
@@ -431,25 +452,23 @@ def add_native_chart(slide, fig, left, top, width, height):
     except Exception:
         pass
 
-    # ── 仿原图：关闭网格线和纵轴刻度/轴线；单位标签保留在图表左上角 ──
-    # 原图：无Y轴刻度线、无网格线，左上角有单位文字（如"十亿美元"）
-    if ct not in ("pie",):
+    # 单位文字：在图表内部左上角添加 TextBox（仿原图"十亿美元"样式）
+    y_unit = t2s(data.get("y_label", ""))
+    if y_unit and ct not in ("pie",):
         try:
-            va = chart.value_axis
-            va.has_major_gridlines = False
-            # 隐藏纵轴（刻度+轴线），仿原图
-            va.visible = False
+            # chart._chartSpace 里加 c:userShapes 是复杂的；改用在图表左上角 txPr
+            # 最简方案：通过chart.chart_title显示单位（但这会替换标题）
+            # 更好方案：单位写进 add_figure_slide 里右侧文字栏的第一行（已有），
+            # 同时在图表左上角加一个 chartSpace level txPr 文字
+            # → 在图表添加左上角单位label: 用 chart.plots[0] textbox 不支持
+            # → 最终方案: 在slide上叠加一个小文本框覆盖在图表左上角
+            # 这由调用方（add_figure_slide）负责，这里只返回y_unit
+            chart._y_unit = y_unit  # 传给外部
         except Exception:
             pass
 
-    # 坐标轴单位改由标题注释（原图左上角单位文字）
-    # → 删掉轴标题，改在chart标题后追加单位
     if ct != "pie":
         try:
-            y_unit = t2s(data.get("y_label", ""))
-            if y_unit:
-                # 把单位插到图表标题（由右侧 add_text 展示，不加到图表本身）
-                pass
             chart.category_axis.has_title = False
             chart.value_axis.has_title = False
         except Exception:

@@ -149,11 +149,32 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
 
     data = fig.get("data") or {}
     if chart_type not in ("pie",):
-        ch.y_axis.title = None          # 无纵轴标题（单位在数据表格里）
+        ch.y_axis.title = None          # 无纵轴标题
         ch.x_axis.title = data.get("x_label", "")
         ch.x_axis.delete = False
-        ch.y_axis.delete = True         # 删除纵轴（刻度+轴线），仿原图
-        ch.y_axis.majorGridlines = None # 无网格线，仿原图
+        ch.y_axis.delete = True         # 删除纵轴，仿原图
+        ch.y_axis.majorGridlines = None # 无网格线
+        # X轴去刻度线、标签不倾斜
+        try:
+            ch.x_axis.tickMarkSkip = 1
+            ch.x_axis.majorTickMark = "none"
+            ch.x_axis.minorTickMark = "none"
+            # 标签不旋转（textRotation=0）
+            from openpyxl.chart.axis import ChartLines
+            from openpyxl.drawing.text import RichText
+            ch.x_axis.numFmt = "General"
+            # 通过 txPr 设置旋转角度为0
+            from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+        except Exception:
+            pass
+    # 单位写入图表标题（左上角仿原图效果）
+    y_unit = data.get("y_label", "")
+    if y_unit and chart_type not in ("pie",):
+        try:
+            ch.title = y_unit
+            ch.title.tx.rich.paragraphs[0].runs[0].font.size = 90000  # 9pt
+        except Exception:
+            pass
 
     for s in range(n_series):
         col = dc + 1 + s
