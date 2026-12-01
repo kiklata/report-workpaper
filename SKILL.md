@@ -7,7 +7,7 @@ description: >
   chart workpaper、pdf图表、截图到excel、图表到ppt、行业底稿。
 metadata:
   author: kiklata
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # pdf-chart-workpaper · 研报图表底稿
@@ -24,6 +24,11 @@ metadata:
 
 ## 核心规范（用户确认，务必遵守）
 
+**总原则 — 复现保真**：复现图表（Excel/PPT）必须在各方面尽量保持原图的样子：
+配色、柱间距、组内/组间间距、图例语义、系列结构、X轴方向、标签排布。
+凡原图可测量的属性（矢量层柱宽/间距/填充色），一律以**测量值**为准写入复现代码，
+不用目测估计，不用库默认值。Excel 和 PPT 两端设置必须同步——只改一端等于没改。
+
 1. **严格按页复现**：每个sheet/slide只放当页原图对应的复现内容。
    全球和中国在同页有两种图时分别复现；跨页的图不合并。
 2. **表格三线表格式**（GB/T 7713.1）：
@@ -31,22 +36,39 @@ metadata:
    - 无竖线、无背景色（透明）
    - **第一数据行顶线必须=0.75pt**（与表头底线同值；相邻单元格边框
      解析时下格lnT会覆盖上格lnB，noFill会吃掉栏目线）
-3. **图表配色**（原图采样调色板）：
-   - 单系列 `#28305F` 深蓝；双系列 `#28305F`+`#296AB3`
-   - 堆积图：底段(中国)`#296AB3` + 顶段(其他)`#6E9FC5`
-   - 多系列蓝绿系：`#28305F #296AB3 #5D9692 #416665 #586E92 #2F4A69`
+3. **图表配色**（原图矢量层直接测量，非目测）：
+   - 单系列 `#1E295C` 深蓝
+   - 分组双系列（如中美对比）：`#1E295C`（美国/全球）+ `#BF1F25`（中国/对比，红）
+   - 堆积图：底段(中国)`#1E295C` + 顶段(其他)`#2067B2`
+   - 多系列蓝绿系：`#1E295C #2067B2 #5D9692 #416665 #586E92 #2F4A69`
+   - **测量方法**：用 PyMuPDF `page.get_drawings()` 遍历填充矩形（柱子），
+     按 `d['fill']` 分组统计，转 `#RRGGBB`。勿用截图像素采样（受抗锯齿干扰）
+4. **柱间距与原图一致**（OOXML gapWidth/overlap，矢量测量换算）：
+   - 单系列：`gapWidth=60`（柱间距8.6pt/柱宽15.2pt≈57%），`overlap=0`
+   - 分组双系列：`gapWidth=186`（组间距52.2pt/柱宽28.1pt），`overlap=-43`
+     （组内间距12.1pt/柱宽28.1pt≈43%，负值=组内分开）
+   - 堆积图：`gapWidth=60`，`overlap=100`
+   - Excel/PPT 两端必须同时设置
 4. **估计年份→E标注**：`estimated_from` 字段记录估计起始年，
    横轴类目显示 `2026E`（原图"2026年（估计）"的简写）
 5. **数据标签只显示数值**（`showVal=True`，其余全部显式False——
    None被Excel解释为继承默认，会显示"2029E规模XX"前缀）
 6. **无Y轴/无网格线**（仿弗若斯特沙利文原图）：
    柱顶数值标签替代Y轴读数；**单位显示在图表标题处**（9pt，如"十亿美元"）
-7. **X轴**：无刻度线，标签水平不旋转（`rot=0`），正对数据柱
-8. **字体**：中文=楷体（简体），西文/数字=Times New Roman。
+7. **X轴**：无刻度线，标签水平不旋转不换行
+   - `rot=0`，`wrap='none'`，`<a:noAutofit/>`（三项必须同时设置）
+   - openpyxl 的 `NoneSet` 不序列化 `wrap='none'`，需保存后 ZIP post-process 注入
+   - 分类数 >10 时：Excel 图表宽度扩展至 `max(16, 1.6×n) cm`，字号降为 7pt；
+     PPT 图表宽固定 5"，只能缩字号（>10 类目用 7pt，≤10 用 8pt）
+8. **图表系列结构决定 X 轴/系列设计**：
+   - 中美对比类图：X 轴=指标（发病率/生存率），系列=国家（美/中）——而非反过来
+   - 多系列图必须开启图例（`chart.has_legend=True`），位置=顶部
+   - 单系列图不显示图例
+9. **字体**：中文=楷体（简体），西文/数字=Times New Roman。
    港交所繁体文档必须经 OpenCC t2s 转简体
-9. **堆积柱状图**：`stacked_bar` 类型（Excel: grouping=stacked+overlap=100；
-   PPT: COLUMN_STACKED），系列=底段(中国)+顶段(世界其他)
-10. **市场图配CAGR表**：每张市场规模图旁的"期间复合年增长率"小表
+10. **堆积柱状图**：`stacked_bar` 类型（Excel: grouping=stacked+overlap=100；
+    PPT: COLUMN_STACKED），系列=底段(中国)+顶段(世界其他)
+11. **市场图配CAGR表**：每张市场规模图旁的"期间复合年增长率"小表
     提取为 `table_data`，与复现图表同sheet/slide展示
 
 ## 工作流（半自动·逐步确认）
@@ -195,6 +217,13 @@ python3 "$SK/build_ppt.py" figures.json \
    （手写 a:spPr 到 c:valAx = 命名空间错误，文件损坏）
 5. **相邻单元格边框**：下格lnT覆盖上格lnB → 第一数据行lnT=0.75pt
 6. **DataLabelList**：showCatName/showSerName 必须显式False（None=继承默认=显示前缀）
+7. **openpyxl wrap='none' 不序列化**：`NoneSet` 把 `'none'` 当 `None` 处理，
+   必须 `wb.save()` 后对 ZIP 内 `xl/charts/chart*.xml` post-process，
+   在 `catAx/txPr/a:bodyPr` 上直接 `set('wrap','none')` 并插入 `<a:noAutofit/>`
+8. **PPT gapWidth/overlap**：`n_series_count` 必须在 gapWidth 注入代码**之前**定义，
+   否则 NameError 被 `except: pass` 吞掉，间距静默失效
+9. **图表系列 X 轴方向**：对比类图（如中美）必须以"指标"为 X 轴、"国家"为系列，
+   反过来会导致每国内两指标并排，丢失图例语义
 
 ## 已知限制
 

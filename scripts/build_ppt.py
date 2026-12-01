@@ -367,19 +367,54 @@ def add_native_chart(slide, fig, left, top, width, height):
                                 left, top, width, height, cd)
     chart = gf.chart
     _set_chart_fonts(chart)
+    n_series_count = len(series)   # 供gapWidth分支与配色使用
 
-    # ── 原图配色（python-pptx 高级 API，schema 自动正确）────────────
+    # ── 仿原图柱间距（矢量测量值）──
+    # 单系列: gapWidth=60, overlap=0（柱间距8.6/柱宽15.2≈57%）
+    # 分组多系列: gapWidth=186, overlap=-43（组内12.1pt，组间52.2pt/柱宽28.1pt）
+    # 堆积: gapWidth=60, overlap=100
+    if ct in ("bar", "stacked_bar"):
+        try:
+            from pptx.oxml.ns import qn as _qn2
+            from lxml import etree as _et3
+            plotArea = chart._chartSpace.find(_qn2('c:chart')).find(_qn2('c:plotArea'))
+            for bar_tag in ('c:barChart', 'c:bar3DChart'):
+                barChart = plotArea.find(_qn2(bar_tag))
+                if barChart is None:
+                    continue
+                if ct == "stacked_bar":
+                    _gw, _ov = '60', '100'
+                elif n_series_count >= 2:
+                    _gw, _ov = '186', '-43'
+                else:
+                    _gw, _ov = '60', '0'
+                gap = barChart.find(_qn2('c:gapWidth'))
+                if gap is None:
+                    gap = _et3.SubElement(barChart, _qn2('c:gapWidth'))
+                gap.set('val', _gw)
+                ov = barChart.find(_qn2('c:overlap'))
+                if ov is None:
+                    ov = _et3.SubElement(barChart, _qn2('c:overlap'))
+                ov.set('val', _ov)
+                break
+        except Exception:
+            pass
+
+    # ── 原图配色（原图矢量层直接测量）────────────
+    # 单系列:     #1E295C（深蓝）
+    # 分组双系列: #1E295C（美国/全球）+ #BF1F25（中国/对比，红色）
+    # 堆积:       底段#1E295C（中国）+ 顶段#2067B2（全球/其他，蓝色）
     _PALETTE = {
-        1: [RGBColor(0x28,0x30,0x5F)],
-        2: [RGBColor(0x28,0x30,0x5F), RGBColor(0x29,0x6A,0xB3)],
-        "stacked": [RGBColor(0x29,0x6A,0xB3), RGBColor(0x6E,0x9F,0xC5)],
-        "line": [RGBColor(0x28,0x30,0x5F), RGBColor(0x29,0x6A,0xB3),
-                 RGBColor(0x6E,0x9F,0xC5), RGBColor(0x5D,0x96,0x92)],
-        "multi": [RGBColor(0x28,0x30,0x5F), RGBColor(0x29,0x6A,0xB3),
+        1: [RGBColor(0x1E,0x29,0x5C)],
+        2: [RGBColor(0x1E,0x29,0x5C), RGBColor(0xBF,0x1F,0x25)],
+        "stacked": [RGBColor(0x1E,0x29,0x5C), RGBColor(0x20,0x67,0xB2)],
+        "line": [RGBColor(0x1E,0x29,0x5C), RGBColor(0x20,0x67,0xB2),
+                 RGBColor(0x5D,0x96,0x92), RGBColor(0x41,0x66,0x65)],
+        "multi": [RGBColor(0x1E,0x29,0x5C), RGBColor(0x20,0x67,0xB2),
                   RGBColor(0x5D,0x96,0x92), RGBColor(0x41,0x66,0x65),
                   RGBColor(0x58,0x6E,0x92), RGBColor(0x2F,0x4A,0x69)],
     }
-    n_series_count = len(series)
+    # n_series_count 已在上方定义，这里不重复赋值
     if ct == "stacked_bar":
         palette = _PALETTE["stacked"]
     elif ct == "line":
@@ -431,7 +466,28 @@ def add_native_chart(slide, fig, left, top, width, height):
             bodyPr = txPr_ax.find(_qn('a:bodyPr'))
             if bodyPr is None:
                 bodyPr = _et.SubElement(txPr_ax, _qn('a:bodyPr'))
-            bodyPr.set('rot', '0')    # rot=0 → 水平
+            bodyPr.set('rot', '0')      # 水平，不倾斜
+            bodyPr.set('wrap', 'none')  # 禁止换行，强制单行
+            # noAutofit：防止PowerPoint自动缩排/换行
+            for _af_tag in (_qn('a:noAutofit'), _qn('a:normAutofit'), _qn('a:spAutoFit')):
+                for _el in bodyPr.findall(_af_tag):
+                    bodyPr.remove(_el)
+            _et.SubElement(bodyPr, _qn('a:noAutofit'))
+            # PPT图表宽度固定只有5"，分类多时用7pt防截断
+            _lbl_sz = '700' if len(cats) > 10 else '800'
+            lstStyle = txPr_ax.find(_qn('a:lstStyle'))
+            if lstStyle is None:
+                lstStyle = _et.SubElement(txPr_ax, _qn('a:lstStyle'))
+            p_el = txPr_ax.find(_qn('a:p'))
+            if p_el is None:
+                p_el = _et.SubElement(txPr_ax, _qn('a:p'))
+            pPr = p_el.find(_qn('a:pPr'))
+            if pPr is None:
+                pPr = _et.SubElement(p_el, _qn('a:pPr'))
+            defRPr = pPr.find(_qn('a:defRPr'))
+            if defRPr is None:
+                defRPr = _et.SubElement(pPr, _qn('a:defRPr'))
+            defRPr.set('sz', _lbl_sz)  # 分类多时7pt，否则8pt
         except Exception:
             pass
 
@@ -466,6 +522,22 @@ def add_native_chart(slide, fig, left, top, width, height):
             chart._y_unit = y_unit  # 传给外部
         except Exception:
             pass
+
+    # 多系列（≥2）显示图例，单系列不显示（仿原图：图例区分系列）
+    if ct != "pie" and n_series_count >= 2:
+        try:
+            chart.has_legend = True
+            from pptx.enum.chart import XL_LEGEND_POSITION
+            chart.legend.position = XL_LEGEND_POSITION.TOP
+            chart.legend.include_in_layout = False
+            chart.legend.font.size = Pt(9)
+            chart.legend.font.name = LATIN_FONT
+            # 图例中文字体（楷体）
+            _set_chart_fonts(chart, size=9)
+        except Exception:
+            pass
+    elif chart.has_legend:
+        chart.has_legend = False
 
     if ct != "pie":
         try:

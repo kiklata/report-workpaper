@@ -140,31 +140,54 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
         ch.type = "col"
         ch.grouping = "stacked"
         ch.overlap = 100
+        ch.gapWidth = 60   # 原图柱间距约60%
     else:
         cls = {"bar": BarChart, "line": LineChart,
                "pie": PieChart, "area": AreaChart}.get(chart_type, BarChart)
         ch = cls()
+        if isinstance(ch, BarChart):
+            if n_series >= 2:
+                # 分组柱状图：组内间距12.1pt/柱宽28.1pt≈43% → overlap=-43
+                # 组间距52.2pt/柱宽28.1pt≈186% → gapWidth=186
+                ch.gapWidth = 186
+                ch.overlap = -43
+            else:
+                # 单系列：柱间距8.6pt/柱宽15.2pt≈60% → gapWidth=60
+                ch.gapWidth = 60
+                ch.overlap = 0
     ch.style = 10
-    ch.width, ch.height = 16, 9.5
+    # 分类数多时加宽图表：每个柱至少1.4cm，保证标签不换行
+    # 16cm是默认，分类>10时按1.6*n_rows计算（最宽不超过28cm）
+    chart_w = max(16, min(28, 1.6 * n_rows)) if n_rows > 10 else 16
+    ch.width, ch.height = chart_w, 9.5
+    # 字号随分类数调整：≤10个用8pt，11-15个用7pt，>15个用6pt
+    lbl_sz = '800' if n_rows <= 10 else ('700' if n_rows <= 15 else '600')
 
     data = fig.get("data") or {}
     if chart_type not in ("pie",):
-        ch.y_axis.title = None          # 无纵轴标题
+        ch.y_axis.title = None
         ch.x_axis.title = data.get("x_label", "")
         ch.x_axis.delete = False
-        ch.y_axis.delete = True         # 删除纵轴，仿原图
-        ch.y_axis.majorGridlines = None # 无网格线
-        # X轴去刻度线、标签不倾斜
+        ch.y_axis.delete = True
+        ch.y_axis.majorGridlines = None
         try:
             ch.x_axis.tickMarkSkip = 1
             ch.x_axis.majorTickMark = "none"
             ch.x_axis.minorTickMark = "none"
-            # 标签不旋转（textRotation=0）
-            from openpyxl.chart.axis import ChartLines
-            from openpyxl.drawing.text import RichText
             ch.x_axis.numFmt = "General"
-            # 通过 txPr 设置旋转角度为0
-            from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+        except Exception:
+            pass
+        # txPr通过 _patch_catax_wrap 在保存后注入（openpyxl不支持直接set wrap='none'）
+        # 此处通过 RichText API 预设 rot=0 + sz，wrap 由 post-process 修补
+        try:
+            from openpyxl.drawing.text import (RichTextProperties, Paragraph,
+                                               ParagraphProperties, CharacterProperties)
+            from openpyxl.chart.text import RichText
+            ch.x_axis.txPr = RichText(
+                bodyPr=RichTextProperties(rot=0),
+                p=[Paragraph(pPr=ParagraphProperties(
+                    defRPr=CharacterProperties(sz=int(lbl_sz))))]
+            )
         except Exception:
             pass
     # 单位写入图表标题（左上角仿原图效果，9pt小字）
@@ -194,13 +217,17 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
                          min_row=dr + 1, max_row=dr + n_rows)
         ch.set_categories(xref)
 
-    # 配色（从原图采样的调色板，注入 graphicalProperties spPr）
+    # 配色（原图矢量层直接测量）
+    # 单系列:        #1E295C（深蓝）
+    # 分组双系列:    #1E295C（美国/全球） + #BF1F25（中国/对比，红色）
+    # 堆积:          底段#1E295C（中国）  + 顶段#2067B2（全球/其他，蓝色）
+    # 多系列蓝色系:  #1E295C #2067B2 … 保持同色系
     _PALETTE = {
-        1: ["28305F"],
-        2: ["28305F", "296AB3"],
-        "stacked": ["296AB3", "6E9FC5"],
-        "line": ["28305F", "296AB3", "6E9FC5", "5D9692"],
-        "multi": ["28305F", "296AB3", "5D9692", "416665", "586E92", "2F4A69"],
+        1: ["1E295C"],
+        2: ["1E295C", "BF1F25"],          # 分组对比：深蓝+红
+        "stacked": ["1E295C", "2067B2"],  # 堆积：深蓝底+蓝顶
+        "line": ["1E295C", "2067B2", "5D9692", "416665"],
+        "multi": ["1E295C", "2067B2", "5D9692", "416665", "586E92", "2F4A69"],
     }
     if chart_type == "stacked_bar":
         hex_list = _PALETTE["stacked"]
@@ -356,6 +383,83 @@ def build_data_sheet(wb, fig, idx):
                                   td["headers"], td["rows"], label="复合年增长率")
 
 
+def _patch_catax_wrap(path):
+    """Post-process xlsx ZIP: add wrap='none' to every catAx bodyPr.
+    openpyxl's NoneSet treats 'none' as unset, so we must patch after save."""
+    import zipfile, re as _re
+    NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+    NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+    try:
+        from lxml import etree as _et
+    except ImportError:
+        return
+    with zipfile.ZipFile(path) as zin:
+        items = {n: zin.read(n) for n in zin.namelist()}
+    changed = False
+    for name in list(items):
+        if not _re.match(r'xl/charts/chart\d+\.xml', name):
+            continue
+        root = _et.fromstring(items[name])
+        for catAx in root.findall(f'.//{{{NS_C}}}catAx'):
+            txPr = catAx.find(f'{{{NS_C}}}txPr')
+            if txPr is None:
+                # Insert txPr before crossAx (required schema order)
+                crossAx = catAx.find(f'{{{NS_C}}}crossAx')
+                txPr = _et.Element(f'{{{NS_C}}}txPr')
+                if crossAx is not None:
+                    crossAx.addprevious(txPr)
+                else:
+                    catAx.append(txPr)
+                changed = True
+            bp = txPr.find(f'{{{NS_A}}}bodyPr')
+            if bp is None:
+                bp = _et.SubElement(txPr, f'{{{NS_A}}}bodyPr')
+                changed = True
+            if bp.get('rot') != '0' or bp.get('wrap') != 'none':
+                bp.set('rot', '0')
+                bp.set('wrap', 'none')
+                changed = True
+            # noAutofit：禁止Excel自动缩字号/换行（normAutofit默认会re-wrap）
+            for tag in ('noAutofit', 'normAutofit', 'spAutoFit'):
+                for el in bp.findall(f'{{{NS_A}}}{tag}'):
+                    bp.remove(el)
+                    changed = True
+            if bp.find(f'{{{NS_A}}}noAutofit') is None:
+                bp.insert(0, _et.Element(f'{{{NS_A}}}noAutofit'))
+                changed = True
+            # Ensure 8pt font size in defRPr
+            lstStyle = txPr.find(f'{{{NS_A}}}lstStyle')
+            if lstStyle is None:
+                lstStyle = _et.SubElement(txPr, f'{{{NS_A}}}lstStyle')
+                changed = True
+            p_el = txPr.find(f'{{{NS_A}}}p')
+            if p_el is None:
+                p_el = _et.SubElement(txPr, f'{{{NS_A}}}p')
+                changed = True
+            pPr = p_el.find(f'{{{NS_A}}}pPr')
+            if pPr is None:
+                pPr = _et.SubElement(p_el, f'{{{NS_A}}}pPr')
+                changed = True
+            defRPr = pPr.find(f'{{{NS_A}}}defRPr')
+            if defRPr is None:
+                defRPr = _et.SubElement(pPr, f'{{{NS_A}}}defRPr')
+                changed = True
+            # 保留 make_chart 里已设好的字号，不强制覆盖为800
+            if not defRPr.get('sz'):
+                defRPr.set('sz', '800')
+                changed = True
+        if changed:
+            items[name] = _et.tostring(root, xml_declaration=True,
+                                       encoding='UTF-8', standalone=True)
+    if changed:
+        import tempfile, os, shutil
+        tmp = path + '.tmp'
+        with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for n, data in items.items():
+                zout.writestr(n, data)
+        shutil.move(tmp, path)
+
+
 def main():
     ap = argparse.ArgumentParser(description="图表底稿 Excel 组装器")
     ap.add_argument("manifest", help="figures.json（AI已填type/data）")
@@ -374,6 +478,7 @@ def main():
         print(f"  [{idx}/{len(figures)}] {fig.get('caption', '')[:50]}")
 
     wb.save(args.out)
+    _patch_catax_wrap(args.out)
     print(f"\n完成：{args.out}（{len(figures)} 个图表sheet）")
 
 
