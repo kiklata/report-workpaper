@@ -175,7 +175,8 @@ def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):
                 "img_ctx": os.path.abspath(ctx_path),
                 "clip": [round(v, 1) for v in [clip.x0, clip.y0,
                                                 clip.x1, clip.y1]],
-                "type": None, "chart_type": None, "data": None, "note": ""
+                "type": None, "chart_type": None, "data": None,
+                "title": None, "note": ""  # title由AI读图后填写（5-15字内容短名）
             })
 
         # --- 策略C：有图片但当页无图注（如产品照片页） ---
@@ -204,7 +205,8 @@ def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):
                 "img_ctx": os.path.abspath(ctx_path),
                 "clip": [round(v, 1) for v in [clip.x0, clip.y0,
                                                 clip.x1, clip.y1]],
-                "type": None, "chart_type": None, "data": None, "note": ""
+                "type": None, "chart_type": None, "data": None,
+                "title": None, "note": ""  # title由AI读图后填写（5-15字内容短名）
             })
 
     return figures
@@ -244,7 +246,8 @@ def find_all_images(doc, pages_set, outdir, ctx_dir, dpi=150):
                 "img": os.path.abspath(out_path),
                 "img_ctx": os.path.abspath(ctx_path),
                 "clip": None,
-                "type": None, "chart_type": None, "data": None, "note": ""
+                "type": None, "chart_type": None, "data": None,
+                "title": None, "note": ""  # title由AI读图后填写（5-15字内容短名）
             })
     return figures
 

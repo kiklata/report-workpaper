@@ -8,7 +8,7 @@
   data_chart → 左侧原始截图 | 右侧复现图表 | 底部数据表格
   diagram    → 左侧原始截图 + 类型标注
 """
-import argparse, json, os, sys
+import argparse, json, os, re, sys
 
 try:
     from openpyxl import Workbook
@@ -42,6 +42,9 @@ CHART_COLS    = 10   # 复现图表宽度（列数）
 CTX_COL       = 18   # 溯源整页缩略图列（R列，复现图表右侧）
 DATA_ROW_OFF  = 3    # 数据表格在截图下方空几行开始
 
+# 图注中"数据来源："这类不适合作为内容名
+SOURCE_LIKE = re.compile(r'^(资料来源|数据来源|来源)[：:\s]')
+
 
 def _img_size(path, max_w=480):
     if HAS_PIL and os.path.exists(path):
@@ -61,8 +64,16 @@ def insert_img(ws, path, anchor, max_w=480):
     ws.add_image(img)
 
 
-def safe_name(caption, idx):
-    name = caption.strip()
+def safe_name(fig, idx):
+    """sheet名：优先AI按内容命名的title，其次图注，最后编号兜底。"""
+    title = (fig.get("title") or "").strip()
+    caption = (fig.get("caption") or "").strip()
+    # 图注里"数据来源：xxx"这类不是内容名，降权
+    if not title and caption and not SOURCE_LIKE.match(caption):
+        title = caption
+    name = title or ""
+    if not name:
+        name = f"第{fig.get('page','?')}页图"
     for ch in r'\/:*?[]':
         name = name.replace(ch, '')
     name = name[:27].strip()
@@ -110,7 +121,7 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
 
 
 def build_data_sheet(wb, fig, idx):
-    ws = wb.create_sheet(title=safe_name(fig.get("caption", ""), idx)[:31])
+    ws = wb.create_sheet(title=safe_name(fig, idx)[:31])
     cap = fig.get("caption", "")
     page = fig.get("page", "")
     ftype = fig.get("type") or "diagram"

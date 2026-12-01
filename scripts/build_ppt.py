@@ -6,7 +6,7 @@
 
 每图一页：图片居左，data_chart右侧附数据摘要，底部注类型与页码。
 """
-import argparse, json, os, subprocess, sys
+import argparse, json, os, re, subprocess, sys
 
 try:
     from pptx import Presentation
@@ -33,8 +33,19 @@ ACCENT = RGBColor(0xC0, 0x39, 0x2B)
 CJK_FONT = "楷体"
 LATIN_FONT = "Times New Roman"
 
+SOURCE_LIKE = re.compile(r'^(资料来源|数据来源|来源)[：:\s]')
+
 TYPE_LABEL = {"data_chart": "数据图表", "diagram": "示意/流程图",
               "table": "表格", "skip": "跳过"}
+
+
+def _slide_title(fig):
+    """幻灯片标题：优先AI命名的title，其次图注，兜底用页码。"""
+    t = (fig.get("title") or "").strip()
+    cap = (fig.get("caption") or "").strip()
+    if not t and cap and not SOURCE_LIKE.match(cap):
+        t = cap
+    return t or f"第{fig.get('page', '?')}页图"
 
 
 def _set_run_fonts(run, cjk=CJK_FONT, latin=LATIN_FONT):
@@ -81,7 +92,7 @@ def add_text(slide, l, t, w, h, lines, size=10, color=None):
 
 def add_figure_slide(prs, fig, idx, total):
     slide = prs.slides.add_slide(prs.slide_layouts[6])  # blank
-    cap = fig.get("caption", "") or f"图（第{fig.get('page')}页）"
+    cap = _slide_title(fig)
     page = fig.get("page", "")
     ftype = fig.get("type") or "diagram"
     img = fig.get("img", "")
