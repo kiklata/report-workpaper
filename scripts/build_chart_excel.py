@@ -39,6 +39,7 @@ IMG_COLS      = 5    # 原始截图占 A-E 列
 IMG_ROWS      = 22   # 原始截图占用行数
 CHART_COL     = 7    # 复现图表从 G 列开始
 CHART_COLS    = 10   # 复现图表宽度（列数）
+CTX_COL       = 18   # 溯源整页缩略图列（R列，复现图表右侧）
 DATA_ROW_OFF  = 3    # 数据表格在截图下方空几行开始
 
 
@@ -121,7 +122,16 @@ def build_data_sheet(wb, fig, idx):
         ws.column_dimensions[get_column_letter(c)].width = 13
     for c in range(CHART_COL, CHART_COL + CHART_COLS):
         ws.column_dimensions[get_column_letter(c)].width = 11
+    ws.column_dimensions[get_column_letter(CTX_COL)].width = 3
+    ws.column_dimensions[get_column_letter(CTX_COL + 1)].width = 13
     ws.row_dimensions[1].height = 24
+
+    # 溯源整页缩略图（R2起，含页眉页脚，证明出处）
+    ctx_img = fig.get("img_ctx", "")
+    if ctx_img and os.path.exists(ctx_img):
+        header_cell(ws, 1, CTX_COL + 1, "溯源整页",
+                    fill=GRAY_FILL, span_end_col=CTX_COL + 4)
+        insert_img(ws, ctx_img, f"{get_column_letter(CTX_COL + 1)}2", max_w=160)
 
     # 左侧标题带
     header_cell(ws, 1, 1, f"原始截图 | 第{page}页 | {cap[:60]}",

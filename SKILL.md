@@ -40,8 +40,10 @@ python3 "$SK/extract_figures.py" REPORT.pdf \
         --outdir figures/ --out figures.json --pages 10-80 --dpi 150
 ```
 
-产出 `figures/` 目录（各图PNG）和 `figures.json`（manifest，含caption/page/img路径）。
-此时 `type`/`chart_type`/`data` 字段为 null，待下一步由 AI 填入。
+产出两个目录和一个 manifest：
+- `figures/` — 干净版截图（仅图表区域，用于AI读取和Excel复现）
+- `figures_ctx/` — 溯源版截图（整页含页眉/页脚/页码/logo，证明图出自哪份文件）
+- `figures.json` — manifest（`img` 指向干净版，`img_ctx` 指向溯源版）
 
 ### Step 3 — AI 视觉识别与数据提取（核心步骤）
 
@@ -110,6 +112,7 @@ python3 "$SK/build_ppt.py" figures.json \
       "page": 5,
       "caption": "图1：中国新能源汽车销量趋势（2018-2024年）",
       "img": "/abs/path/figures/p005_f01.png",
+      "img_ctx": "/abs/path/figures_ctx/p005_f01_ctx.png",
       "clip": [0, 120.5, 595.0, 380.2],
       "type": "data_chart",
       "chart_type": "bar",
@@ -128,6 +131,7 @@ python3 "$SK/build_ppt.py" figures.json \
       "page": 8,
       "caption": "图2：新能源汽车产业链示意图",
       "img": "/abs/path/figures/p008_f02.png",
+      "img_ctx": "/abs/path/figures_ctx/p008_f02_ctx.png",
       "clip": [0, 90.0, 595.0, 420.0],
       "type": "diagram",
       "chart_type": null,

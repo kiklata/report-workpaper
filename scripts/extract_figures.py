@@ -38,10 +38,11 @@ def parse_pages(spec, total):
     return pages
 
 
-def find_figures_by_caption(doc, pages_set, outdir, dpi=150):
+def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):
     """主模式：通过图注文字定位图表区域并渲染截图。"""
     figures = []
     os.makedirs(outdir, exist_ok=True)
+    os.makedirs(ctx_dir, exist_ok=True)
     fig_counter = 0
 
     for page_num in sorted(pages_set):
@@ -86,16 +87,22 @@ def find_figures_by_caption(doc, pages_set, outdir, dpi=150):
             fig_counter += 1
             fig_id = f"p{page_num + 1:03d}_f{fig_counter:02d}"
             out_path = os.path.join(outdir, f"{fig_id}.png")
+            ctx_path = os.path.join(ctx_dir, f"{fig_id}_ctx.png")
 
             mat = fitz.Matrix(dpi / 72, dpi / 72)
+            # 干净版：只有图表区域
             pix = page.get_pixmap(matrix=mat, clip=clip, colorspace=fitz.csRGB, alpha=False)
             pix.save(out_path)
+            # 溯源版：整页（含页眉/页脚/页码/logo，证明出处）
+            ctx_pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB, alpha=False)
+            ctx_pix.save(ctx_path)
 
             figures.append({
                 "id": fig_id,
                 "page": page_num + 1,
                 "caption": cap_text,
                 "img": os.path.abspath(out_path),
+                "img_ctx": os.path.abspath(ctx_path),
                 "clip": [round(v, 1) for v in [clip.x0, clip.y0, clip.x1, clip.y1]],
                 "type": None,        # AI填: "data_chart"|"diagram"|"table"|"skip"
                 "chart_type": None,  # AI填: "bar"|"line"|"pie"|"area"|"scatter"
@@ -106,10 +113,11 @@ def find_figures_by_caption(doc, pages_set, outdir, dpi=150):
     return figures
 
 
-def find_all_images(doc, pages_set, outdir, dpi=150):
-    """备用模式(--all-images)：直接提取PDF内嵌图片对象。"""
+def find_all_images(doc, pages_set, outdir, ctx_dir, dpi=150):
+    """备用模式(--all-images)：直接提取PDF内嵌图片对象，整页渲染为溯源版。"""
     figures = []
     os.makedirs(outdir, exist_ok=True)
+    os.makedirs(ctx_dir, exist_ok=True)
     fig_counter = 0
 
     for page_num in sorted(pages_set):
@@ -117,20 +125,28 @@ def find_all_images(doc, pages_set, outdir, dpi=150):
             continue
         page = doc[page_num]
         images = page.get_images(full=True)
+        mat = fitz.Matrix(dpi / 72, dpi / 72)
+        ctx_pix = None  # 整页只渲染一次，本页有多图时复用
         for img_info in images:
             xref = img_info[0]
             img_data = doc.extract_image(xref)
             if img_data["width"] < 100 or img_data["height"] < 60:
-                continue  # 跳过小图标
+                continue
             fig_counter += 1
             fig_id = f"p{page_num + 1:03d}_img{fig_counter:02d}"
             ext = img_data.get("ext", "png")
             out_path = os.path.join(outdir, f"{fig_id}.{ext}")
+            ctx_path = os.path.join(ctx_dir, f"{fig_id}_ctx.png")
             with open(out_path, "wb") as f:
                 f.write(img_data["image"])
+            if ctx_pix is None:
+                ctx_pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB, alpha=False)
+            ctx_pix.save(ctx_path)
             figures.append({
                 "id": fig_id, "page": page_num + 1, "caption": "",
-                "img": os.path.abspath(out_path), "clip": None,
+                "img": os.path.abspath(out_path),
+                "img_ctx": os.path.abspath(ctx_path),
+                "clip": None,
                 "type": None, "chart_type": None, "data": None, "note": ""
             })
     return figures
@@ -166,17 +182,21 @@ def main():
         print(f"\n共找到 {count} 个图表（用 --pages 过滤范围，再运行提取）")
         doc.close(); return
 
+    ctx_dir = args.outdir.rstrip('/') + "_ctx"
+
     if args.all_images:
-        figures = find_all_images(doc, pages_set, args.outdir, dpi=args.dpi)
+        figures = find_all_images(doc, pages_set, args.outdir, ctx_dir, dpi=args.dpi)
     else:
-        figures = find_figures_by_caption(doc, pages_set, args.outdir, dpi=args.dpi)
+        figures = find_figures_by_caption(doc, pages_set, args.outdir, ctx_dir, dpi=args.dpi)
     doc.close()
 
     manifest = {"figures": figures}
     with open(args.out, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-    print(f"提取完成：{len(figures)} 个图表 → {args.outdir}/")
+    print(f"提取完成：{len(figures)} 个图表")
+    print(f"  干净版（仅图表） → {args.outdir}/")
+    print(f"  溯源版（整页含页眉页脚） → {ctx_dir}/")
     print(f"manifest → {args.out}")
     print("\n下一步：在Claude Code会话中逐图用 Read 工具查看，填入 type/chart_type/data 字段")
 
