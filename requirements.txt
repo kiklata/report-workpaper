@@ -2,3 +2,4 @@ pymupdf
 openpyxl
 Pillow
 python-pptx
+matplotlib
