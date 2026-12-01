@@ -2,7 +2,8 @@
 """extract_figures.py — PDF研报图表提取器
 
 用法：
-    python3 extract_figures.py REPORT.pdf --list-captions
+    python3 extract_figures.py REPORT.pdf --list-sections        # 列出章节，选择要提取的部分
+    python3 extract_figures.py REPORT.pdf --list-captions        # 预览选定范围内的图表
     python3 extract_figures.py REPORT.pdf --outdir figures/ --out figures.json
     python3 extract_figures.py REPORT.pdf --outdir figures/ --out figures.json --pages 10-80
     python3 extract_figures.py REPORT.pdf --outdir figures/ --out figures.json --all-images
@@ -20,12 +21,62 @@ CAPTION_RE = re.compile(
     r'^(图表?|Figure|Fig\.?)\s*[\d一二三四五六七八九十百]*\s*[：:\.、\s]',
     re.IGNORECASE
 )
-SOURCE_RE = re.compile(r'^(资料来源|数据来源|来源)[：:\s]')
-TOC_RE = re.compile(r'(目\s*录|CONTENTS?|Table\s+of\s+Contents)', re.IGNORECASE)
-DISCLAIMER_RE = re.compile(r'(免责声明|分析师声明|重要声明|DISCLAIMER)', re.IGNORECASE)
+SOURCE_RE = re.compile(r'^(资料来源|数据来源|来源|資料來源|數據來源)[：:\s]')
+TOC_RE = re.compile(r'(目\s*[录錄]|CONTENTS?|Table\s+of\s+Contents)', re.IGNORECASE)
+DISCLAIMER_RE = re.compile(r'(免责声明|分析师声明|重要声明|DISCLAIMER|免責聲明|分析師聲明)', re.IGNORECASE)
+# 港交所招股书特有："下圖說明/概述/提供/載列…"
+FIGINTRO_RE = re.compile(r'下[圖图](概述|說明|说明|顯示|显示|載列|载列|提供|闡述|阐述|展示|呈列|列示)?')
 
 
-def auto_detect_pages(doc):
+def detect_sections(doc):
+    """扫描全文，按页眉文字识别章节及其页码范围。
+    返回 list of {name, start_page, end_page, fig_count}（1-based）。
+    """
+    total = len(doc)
+    # 1. 收集每页页眉
+    page_sections = []
+    for i in range(total):
+        page = doc[i]
+        hdr = ""
+        for b in page.get_text("blocks"):
+            if b[1] < 100 and b[6] == 0:
+                t = b[4].strip().replace('\n', '').replace(' ', '')
+                if t and len(t) < 20 and '本文件為草擬本' not in t and \
+                   '本文件为草稿' not in t and not re.match(r'^[–\-—\d]+$', t):
+                    hdr = t
+                    break
+        page_sections.append(hdr)
+
+    # 2. 合并连续相同页眉为一个章节
+    sections = []
+    i = 0
+    while i < total:
+        hdr = page_sections[i]
+        if not hdr:
+            i += 1
+            continue
+        j = i
+        while j < total and page_sections[j] == hdr:
+            j += 1
+        sections.append({"name": hdr, "start": i + 1, "end": j, "_pages": list(range(i, j))})
+        i = j
+
+    # 3. 统计每个章节有多少图（图注 + 下图引出 + 嵌入图）
+    for sec in sections:
+        fig_count = 0
+        for pn in sec["_pages"]:
+            page = doc[pn]
+            has_img = bool(page.get_images())
+            text = page.get_text()
+            has_cap = any(CAPTION_RE.match(b[4].strip()) or SOURCE_RE.match(b[4].strip())
+                          for b in page.get_text("blocks") if b[6] == 0)
+            has_intro = bool(FIGINTRO_RE.search(text))
+            if has_img or has_cap or has_intro:
+                fig_count += 1
+        sec["fig_pages"] = fig_count
+        del sec["_pages"]
+
+    return [s for s in sections if s["fig_pages"] > 0 or True]  # 保留所有章节供选择
     """自动探测正文页码范围：跳过封面/目录/免责，定位到第一张图~最后一张图。"""
     total = len(doc)
     skip_start = 0
@@ -259,6 +310,8 @@ def main():
     ap.add_argument("--out", default="figures.json", help="manifest输出路径")
     ap.add_argument("--pages", help="页码范围，如 10-80 或 1,5,10-20")
     ap.add_argument("--dpi", type=int, default=150, help="渲染DPI（默认150）")
+    ap.add_argument("--list-sections", action="store_true", help="列出章节及含图页数，输出JSON供选择")
+    ap.add_argument("--sections", help="要提取的章节名，逗号分隔（从--list-sections结果选取）")
     ap.add_argument("--list-captions", action="store_true", help="仅列出图注，不渲染")
     ap.add_argument("--all-images", action="store_true", help="提取所有内嵌图片（备用）")
     args = ap.parse_args()
@@ -268,7 +321,30 @@ def main():
 
     doc = fitz.open(args.pdf)
 
-    if args.pages:
+    if args.list_sections:
+        sections = detect_sections(doc)
+        print(json.dumps({"sections": sections}, ensure_ascii=False, indent=2))
+        doc.close(); return
+
+    if args.sections:
+        # 按章节名过滤页码
+        wanted = [s.strip() for s in args.sections.split(',') if s.strip()]
+        all_secs = detect_sections(doc)
+        pages_set = set()
+        matched = []
+        for sec in all_secs:
+            if sec["name"] in wanted or any(w in sec["name"] for w in wanted):
+                pages_set.update(range(sec["start"] - 1, sec["end"]))
+                matched.append(sec["name"])
+        if not matched:
+            print(f"错误：章节名未匹配到。可选章节：",
+                  file=sys.stderr)
+            for sec in all_secs:
+                print(f"  {sec['name']} (p{sec['start']}-{sec['end']})",
+                      file=sys.stderr)
+            doc.close(); sys.exit(1)
+        range_note = f"章节：{'、'.join(matched)}"
+    elif args.pages:
         pages_set = parse_pages(args.pages, len(doc))
         range_note = f"手动指定：{args.pages}"
     else:
