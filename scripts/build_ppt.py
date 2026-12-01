@@ -57,12 +57,21 @@ try:
 except ImportError:
     HAS_PIL = False
 
+# 繁体→简体（港交所招股书文字转简体）
+try:
+    from opencc import OpenCC
+    _cc = OpenCC("t2s")
+    def t2s(text):
+        return _cc.convert(text) if text else text
+except ImportError:
+    def t2s(text):
+        return text
+
 DARK   = RGBColor(0x1A, 0x1A, 0x2E)
 GRAY   = RGBColor(0x88, 0x88, 0x88)
 ACCENT = RGBColor(0xC0, 0x39, 0x2B)
 
-# 用户指定字体：中文=楷体，英文/数字=Times New Roman
-# 本机楷体为 AR PL UKai CN（fc-list 实测），Windows 打开时回退"楷体"名
+# 用户指定字体：中文=楷体（简体），英文/数字=Times New Roman
 CJK_FONT = "楷体"
 LATIN_FONT = "Times New Roman"
 
@@ -73,12 +82,12 @@ TYPE_LABEL = {"data_chart": "数据图表", "diagram": "示意/流程图",
 
 
 def _slide_title(fig):
-    """幻灯片标题：优先AI命名的title，其次图注，兜底用页码。"""
+    """幻灯片标题：优先AI命名的title，其次图注，兜底用页码。转简体。"""
     t = (fig.get("title") or "").strip()
     cap = (fig.get("caption") or "").strip()
     if not t and cap and not SOURCE_LIKE.match(cap):
         t = cap
-    return t or f"第{fig.get('page', '?')}页图"
+    return t2s(t) if t else f"第{fig.get('page', '?')}页图"
 
 
 def _set_run_fonts(run, cjk=CJK_FONT, latin=LATIN_FONT):
@@ -108,14 +117,14 @@ def add_title_slide(prs, title, subtitle):
 
 
 def add_text(slide, l, t, w, h, lines, size=10, color=None):
-    """lines: [(text, bold, size_override), ...]"""
+    """lines: [(text, bold, size_override), ...] — 文字统一转简体"""
     box = slide.shapes.add_textbox(Inches(l), Inches(t), Inches(w), Inches(h))
     tf = box.text_frame
     tf.word_wrap = True
     for i, (text, bold, sz) in enumerate(lines):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
         run = p.add_run()
-        run.text = text
+        run.text = t2s(text)
         run.font.size = Pt(sz or size)
         run.font.bold = bold
         run.font.color.rgb = color or DARK
@@ -304,14 +313,21 @@ def add_native_chart(slide, fig, left, top, width, height):
         if s.get("x"):
             x_vals = s["x"]; break
     n = max(len(s.get("values") or []) for s in series)
-    cats = [str(x_vals[i]) if x_vals and i < len(x_vals) else str(i + 1)
+    # 估计年份用「E」标注（如2026年后为估计，则「2026E」）
+    est_from = fig.get("estimated_from")
+    def _fmt_cat(v):
+        sv = str(v)
+        if est_from and isinstance(v, int) and v >= est_from:
+            return f"{v}E"
+        return sv
+    cats = [_fmt_cat(x_vals[i]) if x_vals and i < len(x_vals) else str(i + 1)
             for i in range(n)]
 
     cd = ChartData()
     cd.categories = cats
     for s in series:
         vals = s.get("values") or []
-        cd.add_series(s.get("name") or "系列",
+        cd.add_series(t2s(s.get("name") or "系列"),
                       [v if v is not None else 0 for v in vals])
 
     ct = fig.get("chart_type") or "bar"
@@ -324,6 +340,63 @@ def add_native_chart(slide, fig, left, top, width, height):
                                 left, top, width, height, cd)
     chart = gf.chart
     _set_chart_fonts(chart)
+
+    # ── 原图配色（从原图采样的调色板） ───────────────────────────
+    # 以 XML 直接注入 spPr solidFill，覆盖默认主题色
+    _PALETTE = {
+        1: ("28305F", "28305F"),   # 单系列深蓝
+        2: ("28305F", "296AB3"),   # 双系列：第1系列深蓝 + 第2系列蓝
+        "stacked": ("296AB3", "6E9FC5"),  # 堆积：底段蓝 + 顶段浅蓝
+        "line": ("28305F", "296AB3", "6E9FC5", "5D9692"),
+        "multi": ("28305F", "296AB3", "5D9692", "416665",  # 4+系列
+                  "586E92", "2F4A69"),
+    }
+    n_series = len(series)
+    if ct == "stacked_bar":
+        colors_hex = list(_PALETTE["stacked"])
+    elif ct == "line":
+        colors_hex = list(_PALETTE["line"])[:n_series]
+    elif n_series >= 3:
+        colors_hex = list(_PALETTE["multi"])[:n_series]
+    elif n_series == 2:
+        colors_hex = list(_PALETTE[2])
+    else:
+        colors_hex = [_PALETTE[1][0]]
+
+    try:
+        for idx, ser in enumerate(chart.series):
+            if idx >= len(colors_hex):
+                break
+            hex_c = colors_hex[idx]
+            sp = ser._element
+            # 移除已有 spPr 再重建
+            for old in sp.findall(qn('c:spPr')):
+                sp.remove(old)
+            spPr = etree.SubElement(sp, qn('c:spPr'))
+            solidFill = etree.SubElement(spPr, qn('a:solidFill'))
+            etree.SubElement(solidFill, qn('a:srgbClr'), val=hex_c)
+            # 无边框
+            ln = etree.SubElement(spPr, qn('a:ln'))
+            etree.SubElement(ln, qn('a:noFill'))
+    except Exception:
+        pass
+
+    # ── 网格线（水平浅灰虚线，仿原图） ───────────────────────────
+    if ct not in ("pie",):
+        try:
+            va = chart.value_axis
+            maj = va.major_gridlines
+            if maj is not None:
+                maj_spPr = maj._element
+                for old in maj_spPr.findall(qn('a:spPr')):
+                    maj_spPr.remove(old)
+                sp2 = etree.SubElement(maj_spPr, qn('a:spPr'))
+                ln2 = etree.SubElement(sp2, qn('a:ln'), w="6350")  # 0.5pt
+                sf2 = etree.SubElement(ln2, qn('a:solidFill'))
+                etree.SubElement(sf2, qn('a:srgbClr'), val="D0D0D0")
+                etree.SubElement(ln2, qn('a:prstDash'), val="dash")
+        except Exception:
+            pass
 
     # 数据标签：显示数值，8pt Times New Roman + 楷体（ea标签）
     try:
@@ -356,13 +429,21 @@ def add_native_chart(slide, fig, left, top, width, height):
         try:
             chart.category_axis.has_title = True
             chart.category_axis.axis_title.text_frame.text = \
-                data.get("x_label", "")
+                t2s(data.get("x_label", ""))
             chart.value_axis.has_title = True
             chart.value_axis.axis_title.text_frame.text = \
-                data.get("y_label", "")
+                t2s(data.get("y_label", ""))
         except Exception:
             pass
     chart.has_legend = len(series) > 1
+    # 图例文字简体（通过 legend XML 注入）
+    if chart.has_legend:
+        try:
+            for ser in chart.series:
+                if hasattr(ser, 'name') and isinstance(ser.name, str):
+                    pass  # series name已在ChartData写入，简体处理在cats构建
+        except Exception:
+            pass
     return True
 
 
@@ -392,10 +473,10 @@ def add_native_table(slide, fig, left, top, width, height):
                 if first_row.get(attr):
                     del first_row.attrib[attr]
 
-    # 表头行：顶线1.5pt + 栏目线0.75pt；无竖线；透明背景
+    # 表头行：顶线1.5pt + 栏目线0.75pt；无竖线；透明背景（转简体）
     for c, h in enumerate(headers):
         cell = tbl.cell(0, c)
-        cell.text = str(h)
+        cell.text = t2s(str(h))
         p = cell.text_frame.paragraphs[0]
         if p.runs:
             r = p.runs[0]
@@ -413,7 +494,7 @@ def add_native_table(slide, fig, left, top, width, height):
         for c_i in range(len(headers)):
             v = row[c_i] if c_i < len(row) else ""
             cell = tbl.cell(r_i + 1, c_i)
-            cell.text = str(v if v is not None else "")
+            cell.text = t2s(str(v if v is not None else ""))
             p = cell.text_frame.paragraphs[0]
             if p.runs:
                 r0 = p.runs[0]
