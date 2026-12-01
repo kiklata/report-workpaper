@@ -34,11 +34,17 @@ HDR_FONT  = Font(bold=True, color="FFFFFF", size=11)
 NOTE_FONT = Font(italic=True, color="888888", size=9)
 THIN      = Side(style="thin", color="CCCCCC")
 THIN_BDR  = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
-# 三线表格式（首行蓝底，无格线，仅上下边框）
-THICK = Side(style="medium", color="2C3E7A")
-TOP_BDR   = Border(top=THICK, bottom=THIN)      # 表头上方粗线+下方细线
-BOT_BDR   = Border(top=THIN, bottom=THICK)       # 末行上方细线+下方粗线
-MID_BDR   = Border()                              # 数据行无纵向格线（三线表）
+# ── 三线表规范（GB/T 7713.1）：粗-细-粗，无竖线，无背景 ──
+# 顶线1.5pt / 栏目线0.75pt / 底线1.5pt — openpyxl用 medium≈1pt, thick≈2pt
+# 实测 medium(1pt)最接近1.5pt视觉，thin(0.5pt)最接近0.75pt视觉
+_TBL_TOP = Side(style="medium", color="1F3864")   # 顶线/底线 ~1.5pt
+_TBL_MID = Side(style="thin",   color="1F3864")   # 栏目线   ~0.75pt
+_NO_SIDE = Side(style=None)                        # 无线（左右）
+TBL_HDR_BDR  = Border(top=_TBL_TOP, bottom=_TBL_MID, left=_NO_SIDE, right=_NO_SIDE)
+TBL_MID_BDR  = Border(top=_NO_SIDE, bottom=_NO_SIDE, left=_NO_SIDE, right=_NO_SIDE)
+TBL_BOT_BDR  = Border(top=_NO_SIDE, bottom=_TBL_TOP, left=_NO_SIDE, right=_NO_SIDE)
+TBL_HDR_FONT = Font(bold=True, size=10)   # 表头：黑色加粗（无背景色）
+TBL_DAT_FONT = Font(size=9)               # 数据行
 
 IMG_COLS      = 5    # 原始截图占 A-E 列
 IMG_ROWS      = 22   # 原始截图占用行数
@@ -96,26 +102,32 @@ def header_cell(ws, row, col, text, fill=RED_FILL, span_end_col=None):
 
 
 def _render_three_line_table(ws, start_col, start_row, headers, rows, label="复现表格"):
-    """三线表：首行蓝底白字+上粗线；数据行无纵线；末行下粗线。"""
+    """三线表（GB/T 7713.1）：顶线/底线~1.5pt，栏目线~0.75pt，无竖线，无背景。"""
     n_h = len(headers)
     n_r = len(rows)
+    # 表格上方标题带（蓝底，仅作标注用，不算表格本体）
     header_cell(ws, start_row - 1, start_col, label,
                 fill=BLUE_FILL, span_end_col=start_col + n_h - 1)
+    # 表头行：顶线+栏目线，无填充，黑色加粗
     for c, h in enumerate(headers):
         cell = ws.cell(row=start_row, column=start_col + c, value=str(h))
-        cell.font = Font(bold=True, color="FFFFFF", size=10)
-        cell.fill = BLUE_FILL
-        cell.border = TOP_BDR
+        cell.font = TBL_HDR_FONT
+        cell.fill = PatternFill(fill_type=None)   # 无背景
+        cell.border = TBL_HDR_BDR
         cell.alignment = Alignment(wrap_text=True, vertical="center",
                                    horizontal="center")
+    # 数据行：无格线，末行加底线
     for r_i, row in enumerate(rows):
         for c_i in range(n_h):
             v = row[c_i] if c_i < len(row) else ""
             cell = ws.cell(row=start_row + 1 + r_i, column=start_col + c_i,
                            value=v if v is not None else "")
-            cell.border = BOT_BDR if r_i == n_r - 1 else MID_BDR
+            cell.font = TBL_DAT_FONT
+            cell.fill = PatternFill(fill_type=None)   # 无背景
+            cell.border = TBL_BOT_BDR if r_i == n_r - 1 else TBL_MID_BDR
             cell.alignment = Alignment(wrap_text=True, vertical="center")
     for c in range(start_col, start_col + n_h):
+        ws.column_dimensions[get_column_letter(c)].width = 18
         ws.column_dimensions[get_column_letter(c)].width = 18
 
 
