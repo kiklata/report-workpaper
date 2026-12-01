@@ -288,6 +288,24 @@ def add_native_chart(slide, fig, left, top, width, height):
     chart = gf.chart
     _set_chart_fonts(chart)
 
+    # 数据标签（原图有标注数字）
+    try:
+        plot = chart.plots[0]
+        plot.has_data_labels = True
+        dl = plot.data_labels
+        dl.font.size = Pt(8)
+        dl.font.name = LATIN_FONT
+        dl.number_format = "General"
+        # 折线图/堆积图标在中间，柱状图标在外侧顶部
+        if ct in ("line",):
+            dl.position = XL_LABEL_POSITION.ABOVE
+        elif ct in ("stacked_bar",):
+            dl.position = XL_LABEL_POSITION.CENTER
+        else:
+            dl.position = XL_LABEL_POSITION.OUTSIDE_END
+    except Exception:
+        pass
+
     if ct != "pie":
         try:
             chart.category_axis.has_title = True

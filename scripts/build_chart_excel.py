@@ -153,6 +153,17 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
         xref = Reference(ws, min_col=dc, max_col=dc,
                          min_row=dr + 1, max_row=dr + n_rows)
         ch.set_categories(xref)
+
+    # 数据标签（原图均带数值标注）
+    try:
+        from openpyxl.chart.label import DataLabelList
+        ch.dLbls = DataLabelList()
+        ch.dLbls.showVal = True
+        if chart_type == "stacked_bar":
+            # 堆积图标签放段内
+            pass
+    except Exception:
+        pass
     return ch
 
 
