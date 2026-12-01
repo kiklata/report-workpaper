@@ -166,14 +166,42 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
                          min_row=dr + 1, max_row=dr + n_rows)
         ch.set_categories(xref)
 
-    # 数据标签（原图均带数值标注）
+    # 配色（从原图采样的调色板，注入 graphicalProperties spPr）
+    _PALETTE = {
+        1: ["28305F"],
+        2: ["28305F", "296AB3"],
+        "stacked": ["296AB3", "6E9FC5"],
+        "line": ["28305F", "296AB3", "6E9FC5", "5D9692"],
+        "multi": ["28305F", "296AB3", "5D9692", "416665", "586E92", "2F4A69"],
+    }
+    if chart_type == "stacked_bar":
+        hex_list = _PALETTE["stacked"]
+    elif chart_type == "line":
+        hex_list = _PALETTE["line"][:n_series]
+    elif n_series >= 3:
+        hex_list = _PALETTE["multi"][:n_series]
+    elif n_series == 2:
+        hex_list = _PALETTE[2]
+    else:
+        hex_list = _PALETTE[1]
+    try:
+        for i, ser in enumerate(ch.series):
+            if i >= len(hex_list): break
+            hex_c = hex_list[i]
+            gp = ser.graphicalProperties
+            # openpyxl solidFill 是字符串 "RRGGBB"（无#）
+            gp.solidFill = hex_c
+            # 折线图：线条颜色
+            if chart_type == "line":
+                gp.line.solidFill = hex_c
+    except Exception:
+        pass
+
+    # 数据标签
     try:
         from openpyxl.chart.label import DataLabelList
         ch.dLbls = DataLabelList()
         ch.dLbls.showVal = True
-        if chart_type == "stacked_bar":
-            # 堆积图标签放段内
-            pass
     except Exception:
         pass
     return ch
@@ -255,7 +283,7 @@ def build_data_sheet(wb, fig, idx):
         if s.get("x"):
             x_vals = s["x"]; break
 
-    # 数据表格
+    # 数据表格（估计年份用E标注，如2026E；图表类目引用本列）
     dr = IMG_ROWS + DATA_ROW_OFF
     header_cell(ws, dr - 1, 1, "提取数据", fill=GRAY_FILL,
                 span_end_col=1 + n_series)
@@ -264,8 +292,12 @@ def build_data_sheet(wb, fig, idx):
         c = ws.cell(row=dr, column=2 + s_i,
                     value=s.get("name") or f"系列{s_i+1}")
         c.font = Font(bold=True); c.border = THIN_BDR
+    est_from = fig.get("estimated_from")
     for r_i in range(n_rows):
         xv = x_vals[r_i] if (x_vals and r_i < len(x_vals)) else r_i + 1
+        # 估计年份 → "2026E"（字符串形式，图表类目会显示E）
+        if est_from and isinstance(xv, int) and xv >= est_from:
+            xv = f"{xv}E"
         c = ws.cell(row=dr + 1 + r_i, column=1, value=xv)
         c.border = THIN_BDR
         for s_i, s in enumerate(series):
