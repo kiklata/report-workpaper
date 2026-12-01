@@ -154,21 +154,60 @@ def add_figure_slide(prs, fig, idx, total):
         lines.append((caption_line[:160], False, 9))
         lines.append(("", False, 5))
 
-    # 2. 复现图表/表格（下部，占右侧下半部分）
+    # 2. 复现图表/表格 + 可选CAGR表
     repro_ok = False
-    repro_top = Inches(right_t + 0.1 + (len(lines) * 0.22 if lines else 0))
-    chart_avail_h = Inches(right_h) - (repro_top - Inches(right_t))
-    if chart_avail_h < Inches(2.0):
+    td = fig.get("table_data") or {}
+    has_cagr = bool(td.get("headers") and td.get("rows") and ftype == "data_chart")
+    # 分配高度：描述文字占上，图表占下（若有CAGR再拆）
+    desc_h_in = max(0.1, len(lines) * 0.22) if lines else 0.1
+    repro_top = Inches(right_t + desc_h_in)
+    chart_total_h = Inches(right_h) - (repro_top - Inches(right_t))
+    if chart_total_h < Inches(2.0):
         repro_top = Inches(right_t + 1.5)
-        chart_avail_h = Inches(right_h - 1.5)
+        chart_total_h = Inches(right_h - 1.5)
 
     if ftype == "data_chart":
+        # 有CAGR表：图表占上3/4，CAGR表占下1/4
+        if has_cagr:
+            chart_h = int(chart_total_h * 0.72)
+            cagr_h = chart_total_h - chart_h - Inches(0.1)
+            cagr_top = repro_top + chart_h + Inches(0.1)
+        else:
+            chart_h = chart_total_h
         repro_ok = add_native_chart(
             slide, fig,
             Inches(right_l), repro_top,
-            Inches(right_w), chart_avail_h)
+            Inches(right_w), chart_h)
+        if has_cagr and repro_ok:
+            cagr_rows = td["rows"]
+            n_cols = len(td["headers"])
+            gf = slide.shapes.add_table(
+                len(cagr_rows) + 1, n_cols,
+                Inches(right_l), cagr_top,
+                Inches(right_w), cagr_h)
+            tbl = gf.table
+            for c in range(n_cols):
+                tbl.columns[c].width = int(Inches(right_w) / n_cols)
+            for c, h in enumerate(td["headers"]):
+                cell = tbl.cell(0, c)
+                cell.text = str(h)
+                p = cell.text_frame.paragraphs[0]
+                if p.runs:
+                    r = p.runs[0]; r.font.bold = True
+                    r.font.size = Pt(9); r.font.color.rgb = RGBColor(0xFF,0xFF,0xFF)
+                    _set_run_fonts(r)
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor(0x2C, 0x3E, 0x7A)
+            for r_i, row in enumerate(cagr_rows):
+                for c_i in range(n_cols):
+                    v = row[c_i] if c_i < len(row) else ""
+                    cell = tbl.cell(r_i + 1, c_i)
+                    cell.text = str(v or "")
+                    p = cell.text_frame.paragraphs[0]
+                    if p.runs:
+                        r0 = p.runs[0]; r0.font.size = Pt(9)
+                        _set_run_fonts(r0)
         if not repro_ok:
-            # 无数据则显示数值摘要
             data = fig.get("data") or {}
             series_list = data.get("series") or []
             lines.append((f"图表类型：{fig.get('chart_type','?')}  "
@@ -181,15 +220,12 @@ def add_figure_slide(prs, fig, idx, total):
                                       if vals[i] is not None)
                     lines.append((f"● {s.get('name','')}", True, 10))
                     lines.append((pairs + (" …" if len(vals) > 5 else ""), False, 9))
-            note = fig.get("note", "")
-            if note and note != "ok":
-                lines.append((f"备注：{note[:120]}", False, 9))
 
     elif ftype == "table":
         repro_ok = add_native_table(
             slide, fig,
             Inches(right_l), repro_top,
-            Inches(right_w), chart_avail_h)
+            Inches(right_w), chart_total_h)
 
     if lines:
         # 文字栏高度 = 描述部分

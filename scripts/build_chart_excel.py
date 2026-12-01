@@ -34,6 +34,11 @@ HDR_FONT  = Font(bold=True, color="FFFFFF", size=11)
 NOTE_FONT = Font(italic=True, color="888888", size=9)
 THIN      = Side(style="thin", color="CCCCCC")
 THIN_BDR  = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+# 三线表格式（首行蓝底，无格线，仅上下边框）
+THICK = Side(style="medium", color="2C3E7A")
+TOP_BDR   = Border(top=THICK, bottom=THIN)      # 表头上方粗线+下方细线
+BOT_BDR   = Border(top=THIN, bottom=THICK)       # 末行上方细线+下方粗线
+MID_BDR   = Border()                              # 数据行无纵向格线（三线表）
 
 IMG_COLS      = 5    # 原始截图占 A-E 列
 IMG_ROWS      = 22   # 原始截图占用行数
@@ -88,6 +93,30 @@ def header_cell(ws, row, col, text, fill=RED_FILL, span_end_col=None):
         ws.merge_cells(
             start_row=row, start_column=col,
             end_row=row,   end_column=span_end_col)
+
+
+def _render_three_line_table(ws, start_col, start_row, headers, rows, label="复现表格"):
+    """三线表：首行蓝底白字+上粗线；数据行无纵线；末行下粗线。"""
+    n_h = len(headers)
+    n_r = len(rows)
+    header_cell(ws, start_row - 1, start_col, label,
+                fill=BLUE_FILL, span_end_col=start_col + n_h - 1)
+    for c, h in enumerate(headers):
+        cell = ws.cell(row=start_row, column=start_col + c, value=str(h))
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.fill = BLUE_FILL
+        cell.border = TOP_BDR
+        cell.alignment = Alignment(wrap_text=True, vertical="center",
+                                   horizontal="center")
+    for r_i, row in enumerate(rows):
+        for c_i in range(n_h):
+            v = row[c_i] if c_i < len(row) else ""
+            cell = ws.cell(row=start_row + 1 + r_i, column=start_col + c_i,
+                           value=v if v is not None else "")
+            cell.border = BOT_BDR if r_i == n_r - 1 else MID_BDR
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+    for c in range(start_col, start_col + n_h):
+        ws.column_dimensions[get_column_letter(c)].width = 18
 
 
 def make_chart(ws, fig, dr, dc, n_rows, n_series):
@@ -160,7 +189,7 @@ def build_data_sheet(wb, fig, idx):
                     value=f"备注：{note}").font = NOTE_FONT
         return
 
-    # table 类型（管线表/临床指南/治疗路径等）：结构化表格复现
+    # table 类型（管线表/临床指南/治疗路径等）：结构化表格复现（三线表）
     if ftype == "table":
         td = fig.get("table_data") or {}
         headers = td.get("headers") or []
@@ -169,28 +198,11 @@ def build_data_sheet(wb, fig, idx):
             ws.cell(row=IMG_ROWS + 2, column=1,
                     value="类型：表格（未提取结构化数据，见原图）").font = NOTE_FONT
             return
-        # 右侧复现表格标题带
-        header_cell(ws, 1, CHART_COL, "复现表格",
-                    fill=BLUE_FILL, span_end_col=CHART_COL + max(len(headers), 4) - 1)
-        tr = 2
-        for c, h in enumerate(headers):
-            cell = ws.cell(row=tr, column=CHART_COL + c, value=str(h))
-            cell.font = Font(bold=True, color="FFFFFF", size=10)
-            cell.fill = BLUE_FILL
-            cell.border = THIN_BDR
-            cell.alignment = Alignment(wrap_text=True, vertical="center",
-                                       horizontal="center")
-        for r_i, row in enumerate(rows):
-            for c_i, v in enumerate(row):
-                cell = ws.cell(row=tr + 1 + r_i, column=CHART_COL + c_i,
-                               value=v if v is not None else "")
-                cell.border = THIN_BDR
-                cell.alignment = Alignment(wrap_text=True, vertical="center")
-        # 列宽
-        for c in range(CHART_COL, CHART_COL + len(headers)):
-            ws.column_dimensions[get_column_letter(c)].width = 18
+        _render_three_line_table(ws, CHART_COL, 2, headers, rows,
+                                  label="复现表格")
         if note and note != "ok":
-            ws.cell(row=tr + 1 + len(rows) + 2, column=CHART_COL,
+            n_r = len(rows)
+            ws.cell(row=2 + n_r + 2, column=CHART_COL,
                     value=f"备注：{note}").font = NOTE_FONT
         return
 
@@ -239,6 +251,13 @@ def build_data_sheet(wb, fig, idx):
     # 复现图表
     ch = make_chart(ws, fig, dr, 1, n_rows, n_series)
     ws.add_chart(ch, f"{get_column_letter(CHART_COL)}2")
+
+    # CAGR 表（如有 table_data 则在复现图表右侧同行渲染）
+    td = fig.get("table_data") or {}
+    if td.get("headers") and td.get("rows"):
+        cagr_col = CHART_COL + CHART_COLS + 1
+        _render_three_line_table(ws, cagr_col, 2,
+                                  td["headers"], td["rows"], label="复合年增长率")
 
 
 def main():
