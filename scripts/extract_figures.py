@@ -115,15 +115,16 @@ def parse_pages(spec, total):
 
 def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):
     """主模式：通过图注文字定位图表区域并渲染截图。
-    支持两种图注位置：
-      A. 图注在图片下方（"图1：..."，常见研报格式）
-      B. 图注在图片下方但无编号（"图：..."），或仅有"数据来源："
-      C. 图注在图片上方（先见文字块，再见图片块）
+    策略优先级：
+      A. 嵌入图片（get_image_bbox）+ 下方图注/资料来源
+      B. 矢量图：「下圖…」引出段末 → 「資料來源/数据来源」行末（招股书常见）
+      C. 无嵌入图、无「下图」引出：回退到「资料来源」上方最近正文块底边
     """
     figures = []
     os.makedirs(outdir, exist_ok=True)
     os.makedirs(ctx_dir, exist_ok=True)
     fig_counter = 0
+    page_ctx_cache = {}  # page_num → ctx pixmap，同页多图复用
 
     for page_num in sorted(pages_set):
         if page_num >= len(doc):
@@ -132,8 +133,9 @@ def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):
         blocks = page.get_text("blocks")
         page_w = page.rect.width
         page_h = page.rect.height
+        mat = fitz.Matrix(dpi / 72, dpi / 72)
 
-        # 收集本页图片 bbox（通过 get_image_bbox）
+        # 收集嵌入图片 bbox
         img_bboxes = []
         for img_info in page.get_images(full=True):
             try:
@@ -143,122 +145,127 @@ def find_figures_by_caption(doc, pages_set, outdir, ctx_dir, dpi=150):
             except Exception:
                 pass
 
-        # 找图注块（CAPTION_RE 或 SOURCE_RE）
-        caption_blocks = []
-        for blk in blocks:
-            x0, y0, x1, y1, text, bno, btype = blk
-            if btype == 0 and (CAPTION_RE.match(text.strip()) or
-                               SOURCE_RE.match(text.strip())):
-                caption_blocks.append(blk)
+        # 分类文字块
+        src_blocks    = [(b[1], b[3], b[4]) for b in blocks if b[6]==0 and SOURCE_RE.match(b[4].strip())]
+        intro_blocks  = [(b[1], b[3], b[4]) for b in blocks if b[6]==0 and FIGINTRO_RE.search(b[4])]
+        cap_blocks    = [(b[1], b[3], b[4]) for b in blocks if b[6]==0 and
+                         (CAPTION_RE.match(b[4].strip()) or SOURCE_RE.match(b[4].strip()))]
+        normal_blocks = [(b[1], b[3], b[4]) for b in blocks if b[6]==0 and
+                         not SOURCE_RE.match(b[4].strip())]
 
-        if not caption_blocks and not img_bboxes:
-            continue
+        def get_ctx(page_num):
+            if page_num not in page_ctx_cache:
+                page_ctx_cache[page_num] = doc[page_num].get_pixmap(
+                    matrix=mat, colorspace=fitz.csRGB, alpha=False)
+            return page_ctx_cache[page_num]
 
-        matched = set()  # 已处理的图片索引
-
-        # --- 策略A/B：图注在图片下方 ---
-        for cap_blk in caption_blocks:
-            cx0, cy0, cx1, cy1, cap_text, _, _ = cap_blk
-            cap_text = cap_text.strip().split('\n')[0][:120]
-
-            # 找正上方最近的图片
-            best_img = None
-            best_dist = 1e9
-            for i, ibbox in enumerate(img_bboxes):
-                if i in matched:
-                    continue
-                if ibbox.y1 <= cy0 + 10:  # 图片在图注上方（允许10px容差）
-                    dist = cy0 - ibbox.y1
-                    if dist < best_dist:
-                        best_dist = dist
-                        best_img = (i, ibbox)
-
-            if best_img and best_dist < 120:
-                i, ibbox = best_img
-                matched.add(i)
-                # 资料来源行：图注下方60px内
-                src_bottom = cy1
-                for blk in blocks:
-                    bx0, by0, bx1, by1, btext, _, btype = blk
-                    if btype == 0 and cy0 <= by0 <= cy1 + 60:
-                        if SOURCE_RE.match(btext.strip()):
-                            src_bottom = by1
-                            break
-                clip = fitz.Rect(0, max(0, ibbox.y0 - 8),
-                                 page_w, src_bottom + 6)
-            else:
-                # 图注找不到正上方图片，退回原逻辑：从正文块底边向上取
-                fig_top = 0
-                for blk in blocks:
-                    bx0, by0, bx1, by1, btext, _, btype = blk
-                    if by1 <= cy0 + 2 and by1 > fig_top:
-                        if btype == 0 and not SOURCE_RE.match(btext.strip()):
-                            fig_top = by1
-                src_bottom = cy1
-                for blk in blocks:
-                    bx0, by0, bx1, by1, btext, _, btype = blk
-                    if btype == 0 and cy0 <= by0 <= cy1 + 60:
-                        if SOURCE_RE.match(btext.strip()):
-                            src_bottom = by1
-                            break
-                clip = fitz.Rect(0, max(0, fig_top - 4),
-                                 page_w, src_bottom + 6)
-
-            if clip.height < 30:
-                continue
-
+        def save_clip(clip, cap_text):
+            nonlocal fig_counter
+            if clip.height < 30 or clip.width < 30:
+                return
             fig_counter += 1
             fig_id = f"p{page_num + 1:03d}_f{fig_counter:02d}"
             out_path = os.path.join(outdir, f"{fig_id}.png")
             ctx_path = os.path.join(ctx_dir, f"{fig_id}_ctx.png")
-
-            mat = fitz.Matrix(dpi / 72, dpi / 72)
-            pix = page.get_pixmap(matrix=mat, clip=clip,
-                                  colorspace=fitz.csRGB, alpha=False)
-            pix.save(out_path)
-            ctx_pix = page.get_pixmap(matrix=mat,
-                                      colorspace=fitz.csRGB, alpha=False)
-            ctx_pix.save(ctx_path)
-
+            page.get_pixmap(matrix=mat, clip=clip,
+                            colorspace=fitz.csRGB, alpha=False).save(out_path)
+            get_ctx(page_num).save(ctx_path)
             figures.append({
                 "id": fig_id, "page": page_num + 1, "caption": cap_text,
                 "img": os.path.abspath(out_path),
                 "img_ctx": os.path.abspath(ctx_path),
-                "clip": [round(v, 1) for v in [clip.x0, clip.y0,
-                                                clip.x1, clip.y1]],
+                "clip": [round(v, 1) for v in [clip.x0, clip.y0, clip.x1, clip.y1]],
                 "type": None, "chart_type": None, "data": None,
-                "title": None, "note": ""  # title由AI读图后填写（5-15字内容短名）
+                "title": None, "note": ""
             })
 
-        # --- 策略C：有图片但当页无图注（如产品照片页） ---
-        for i, ibbox in enumerate(img_bboxes):
-            if i in matched:
+        matched_imgs = set()
+
+        # ── 策略A：嵌入图片 + 图注/来源行 ──────────────────────────────
+        for cap_y0, cap_y1, cap_text in cap_blocks:
+            cap_text_clean = cap_text.strip().split('\n')[0][:120]
+            best_img = None
+            best_dist = 1e9
+            for i, ibbox in enumerate(img_bboxes):
+                if i in matched_imgs:
+                    continue
+                if ibbox.y1 <= cap_y0 + 10:
+                    dist = cap_y0 - ibbox.y1
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_img = (i, ibbox)
+            if best_img and best_dist < 120:
+                i, ibbox = best_img
+                matched_imgs.add(i)
+                src_bottom = cap_y1
+                for sy0, sy1, st in src_blocks:
+                    if cap_y0 <= sy0 <= cap_y1 + 60:
+                        src_bottom = sy1; break
+                save_clip(fitz.Rect(0, max(0, ibbox.y0 - 8), page_w, src_bottom + 6),
+                          cap_text_clean)
+
+        # ── 策略B：矢量图 — 「下圖…」引出 → 「資料來源」────────────────
+        # 对每个「下图」引出，找其后最近的「资料来源」行，整段截取
+        used_src = set()
+        for intro_y0, intro_y1, intro_text in sorted(intro_blocks, key=lambda x: x[0]):
+            # 找intro_y1之后最近的资料来源行
+            best_src = None
+            best_src_y1 = None
+            for sy0, sy1, st in sorted(src_blocks, key=lambda x: x[0]):
+                if sy0 >= intro_y1 - 5 and sy0 not in used_src:
+                    best_src = sy0
+                    best_src_y1 = sy1
+                    break
+            if best_src is None:
+                # 没有资料来源行，截到页面底部（留页码行）
+                fig_bottom = page_h - 50
+            else:
+                used_src.add(best_src)
+                fig_bottom = best_src_y1 + 6
+
+            # 图的顶部：intro上方最近的正文段落底边（排除页眉/免责行）
+            fig_top = intro_y0
+            for ny0, ny1, nt in sorted(normal_blocks, key=lambda x: -x[1]):
+                if ny1 <= intro_y0 + 2 and '本文件' not in nt and len(nt.strip()) > 10:
+                    # 是正文段落，图从其下方开始
+                    fig_top = ny1 + 2
+                    break
+
+            clip = fitz.Rect(0, max(0, fig_top - 4), page_w, fig_bottom)
+            # 避免和策略A已截的区域重叠（如果该区域已被图片对象覆盖）
+            save_clip(clip, intro_text.strip().split('\n')[0][:120])
+
+        # ── 策略B2：有资料来源行但无「下图」引出（无编号图注格式）──────
+        for sy0, sy1, st in sorted(src_blocks, key=lambda x: x[0]):
+            if sy0 in used_src:
                 continue
-            # 仍作为无标题图提取，caption留空
+            # 检查该页是否有向量路径（矢量图）
+            drawings = page.get_drawings()
+            if not drawings:
+                continue
+            # 图顶 = 资料来源行上方的矢量路径群中最靠上的（排除页眉区y<60）
+            cand = [d['rect'] for d in drawings
+                    if d['rect'].y1 <= sy0 + 10 and d['rect'].y0 > 60]
+            if cand:
+                fig_top = min(r.y0 for r in cand)
+            else:
+                fig_top = 0
+                for ny0, ny1, nt in sorted(normal_blocks, key=lambda x: -x[1]):
+                    if ny1 <= sy0 + 2 and '本文件' not in nt and len(nt.strip()) > 10:
+                        fig_top = ny1 + 2
+                        break
+            if not fig_top:
+                continue
+            clip = fitz.Rect(0, max(0, fig_top - 4), page_w, sy1 + 6)
+            save_clip(clip, st.strip().split('\n')[0][:120])
+
+        # ── 策略C：嵌入图片无任何图注 ───────────────────────────────────
+        for i, ibbox in enumerate(img_bboxes):
+            if i in matched_imgs:
+                continue
             clip = fitz.Rect(0, max(0, ibbox.y0 - 4),
                              page_w, min(page_h, ibbox.y1 + 4))
-            if clip.height < 30:
-                continue
-            fig_counter += 1
-            fig_id = f"p{page_num + 1:03d}_f{fig_counter:02d}"
-            out_path = os.path.join(outdir, f"{fig_id}.png")
-            ctx_path = os.path.join(ctx_dir, f"{fig_id}_ctx.png")
-            mat = fitz.Matrix(dpi / 72, dpi / 72)
-            pix = page.get_pixmap(matrix=mat, clip=clip,
-                                  colorspace=fitz.csRGB, alpha=False)
-            pix.save(out_path)
-            ctx_pix = page.get_pixmap(matrix=mat,
-                                      colorspace=fitz.csRGB, alpha=False)
-            ctx_pix.save(ctx_path)
-            figures.append({
-                "id": fig_id, "page": page_num + 1, "caption": "",
-                "img": os.path.abspath(out_path),
-                "img_ctx": os.path.abspath(ctx_path),
-                "clip": [round(v, 1) for v in [clip.x0, clip.y0,
-                                                clip.x1, clip.y1]],
-                "type": None, "chart_type": None, "data": None,
-                "title": None, "note": ""  # title由AI读图后填写（5-15字内容短名）
-            })
+            save_clip(clip, "")
 
     return figures
 
