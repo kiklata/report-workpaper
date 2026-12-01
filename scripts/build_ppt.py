@@ -39,22 +39,20 @@ def _make_ln(tag, w_pt, color=_TBL_COLOR):
 
 
 def _reset_tbl_style(gf):
-    """移除表格默认样式（firstRow/bandRow/tableStyleId），确保单元格边框生效。"""
+    """移除表格默认样式属性（firstRow/bandRow等），确保单元格边框生效。
+    注意：不删除 tableStyleId 本身（零GUID会导致文件无法打开），
+    只删样式属性即可让单元格边框优先于主题样式显示。
+    """
     tbl_el = gf._element.graphic.graphicData.find(qn("a:tbl"))
     if tbl_el is None:
         return
     tblPr = tbl_el.find(qn("a:tblPr"))
     if tblPr is None:
         tblPr = etree.SubElement(tbl_el, qn("a:tblPr"))
-    # 移除 firstRow / bandRow 属性
+    # 只删样式属性（firstRow/bandRow等），保留 tableStyleId 不动
     for attr in ("firstRow", "lastRow", "firstCol", "lastCol", "bandRow", "bandCol"):
         if tblPr.get(attr):
             del tblPr.attrib[attr]
-    # 替换为空白样式 ID（无任何预设颜色/线型）
-    for sid in tblPr.findall(qn("a:tableStyleId")):
-        tblPr.remove(sid)
-    etree.SubElement(tblPr, qn("a:tableStyleId")).text = \
-        "{00000000-0000-0000-0000-000000000000}"
 
 
 def _cell_borders(cell, top=0.0, bottom=0.0, left=0.0, right=0.0):
@@ -361,85 +359,58 @@ def add_native_chart(slide, fig, left, top, width, height):
     chart = gf.chart
     _set_chart_fonts(chart)
 
-    # ── 原图配色（从原图采样的调色板） ───────────────────────────
-    # 以 XML 直接注入 spPr solidFill，覆盖默认主题色
+    # ── 原图配色（python-pptx 高级 API，schema 自动正确）────────────
     _PALETTE = {
-        1: ("28305F", "28305F"),   # 单系列深蓝
-        2: ("28305F", "296AB3"),   # 双系列：第1系列深蓝 + 第2系列蓝
-        "stacked": ("296AB3", "6E9FC5"),  # 堆积：底段蓝 + 顶段浅蓝
-        "line": ("28305F", "296AB3", "6E9FC5", "5D9692"),
-        "multi": ("28305F", "296AB3", "5D9692", "416665",  # 4+系列
-                  "586E92", "2F4A69"),
+        1: [RGBColor(0x28,0x30,0x5F)],
+        2: [RGBColor(0x28,0x30,0x5F), RGBColor(0x29,0x6A,0xB3)],
+        "stacked": [RGBColor(0x29,0x6A,0xB3), RGBColor(0x6E,0x9F,0xC5)],
+        "line": [RGBColor(0x28,0x30,0x5F), RGBColor(0x29,0x6A,0xB3),
+                 RGBColor(0x6E,0x9F,0xC5), RGBColor(0x5D,0x96,0x92)],
+        "multi": [RGBColor(0x28,0x30,0x5F), RGBColor(0x29,0x6A,0xB3),
+                  RGBColor(0x5D,0x96,0x92), RGBColor(0x41,0x66,0x65),
+                  RGBColor(0x58,0x6E,0x92), RGBColor(0x2F,0x4A,0x69)],
     }
-    n_series = len(series)
+    n_series_count = len(series)
     if ct == "stacked_bar":
-        colors_hex = list(_PALETTE["stacked"])
+        palette = _PALETTE["stacked"]
     elif ct == "line":
-        colors_hex = list(_PALETTE["line"])[:n_series]
-    elif n_series >= 3:
-        colors_hex = list(_PALETTE["multi"])[:n_series]
-    elif n_series == 2:
-        colors_hex = list(_PALETTE[2])
+        palette = _PALETTE["line"][:n_series_count]
+    elif n_series_count >= 3:
+        palette = _PALETTE["multi"][:n_series_count]
+    elif n_series_count == 2:
+        palette = _PALETTE[2]
     else:
-        colors_hex = [_PALETTE[1][0]]
+        palette = _PALETTE[1]
 
     try:
-        for idx, ser in enumerate(chart.series):
-            if idx >= len(colors_hex):
+        for s_idx, ser in enumerate(chart.series):
+            if s_idx >= len(palette):
                 break
-            hex_c = colors_hex[idx]
-            sp = ser._element
-            # 移除已有 spPr
-            for old in sp.findall(qn('c:spPr')):
-                sp.remove(old)
-            # 重建 spPr（schema位置：在 c:tx 之后、c:cat/c:val 之前）
-            spPr = etree.Element(qn('c:spPr'))
-            solidFill = etree.SubElement(spPr, qn('a:solidFill'))
-            etree.SubElement(solidFill, qn('a:srgbClr'), val=hex_c)
-            ln = etree.SubElement(spPr, qn('a:ln'))
-            etree.SubElement(ln, qn('a:noFill'))
-            # 插入位置：c:tx 之后（或 c:order 之后若无 tx），c:cat 之前
-            anchor = sp.find(qn('c:cat'))
-            if anchor is None:
-                anchor = sp.find(qn('c:val'))
-            if anchor is not None:
-                anchor.addprevious(spPr)
-            else:
-                sp.append(spPr)
+            rgb = palette[s_idx]
+            ser.format.fill.solid()
+            ser.format.fill.fore_color.rgb = rgb
+            if ct != "line":
+                ser.format.line.fill.background()  # 无边框线
     except Exception:
         pass
 
-    # ── 网格线（水平浅灰虚线，仿原图）———————————————————
-    # 用 python-pptx 的 format.line API，自动生成正确的 c:spPr 位置
+    # ── 网格线（python-pptx 高级 API）────────────────────────────
     if ct not in ("pie",):
         try:
-            from pptx.dml.color import RGBColor as _RGB
             va = chart.value_axis
-            maj = va.major_gridlines
-            if maj is not None:
-                maj.format.line.color.rgb = _RGB(0xD0, 0xD0, 0xD0)
-                maj.format.line.width = Pt(0.5)
+            va.major_gridlines.format.line.color.rgb = RGBColor(0xD0, 0xD0, 0xD0)
+            va.major_gridlines.format.line.width = Pt(0.5)
         except Exception:
             pass
 
-    # 数据标签：显示数值，8pt Times New Roman + 楷体（ea标签）
+    # 数据标签：显示数值，8pt Times New Roman
     try:
-        from pptx.oxml.ns import qn as _qn
-        from lxml import etree as _et
         plot = chart.plots[0]
         plot.has_data_labels = True
         dl = plot.data_labels
         dl.font.size = Pt(8)
         dl.font.name = LATIN_FONT
         dl.number_format = "General"
-        # 注入楷体到标签 defRPr
-        txPr = dl._element.find(_qn('c:txPr'))
-        if txPr is not None:
-            for defRPr in txPr.iter(_qn('a:defRPr')):
-                ea = defRPr.find(_qn('a:ea'))
-                if ea is None:
-                    ea = _et.SubElement(defRPr, _qn('a:ea'))
-                ea.set('typeface', CJK_FONT)
         if ct in ("line",):
             dl.position = XL_LABEL_POSITION.ABOVE
         elif ct in ("stacked_bar",):
