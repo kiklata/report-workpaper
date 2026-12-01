@@ -21,6 +21,30 @@ CAPTION_RE = re.compile(
     re.IGNORECASE
 )
 SOURCE_RE = re.compile(r'^(资料来源|数据来源|来源)[：:\s]')
+TOC_RE = re.compile(r'(目\s*录|CONTENTS?|Table\s+of\s+Contents)', re.IGNORECASE)
+DISCLAIMER_RE = re.compile(r'(免责声明|分析师声明|重要声明|DISCLAIMER)', re.IGNORECASE)
+
+
+def auto_detect_pages(doc):
+    """自动探测正文页码范围：跳过封面/目录/免责，定位到第一张图~最后一张图。"""
+    total = len(doc)
+    skip_start = 0
+    skip_end = total - 1
+    has_fig = {}
+
+    for i in range(total):
+        text = doc[i].get_text()
+        if i < 15 and (TOC_RE.search(text) or DISCLAIMER_RE.search(text)):
+            skip_start = max(skip_start, i + 1)
+        if i >= total - 10 and DISCLAIMER_RE.search(text):
+            skip_end = min(skip_end, i - 1)
+        for blk in doc[i].get_text("blocks"):
+            if CAPTION_RE.match(blk[4].strip()):
+                has_fig[i] = True; break
+
+    if not has_fig:
+        return skip_start, skip_end  # 0-based
+    return max(skip_start, min(has_fig)), min(skip_end, max(has_fig))
 
 
 def parse_pages(spec, total):
@@ -167,7 +191,15 @@ def main():
         print(f"错误：找不到文件 {args.pdf}", file=sys.stderr); sys.exit(1)
 
     doc = fitz.open(args.pdf)
-    pages_set = parse_pages(args.pages, len(doc))
+
+    if args.pages:
+        pages_set = parse_pages(args.pages, len(doc))
+        range_note = f"手动指定：{args.pages}"
+    else:
+        p0, p1 = auto_detect_pages(doc)
+        pages_set = set(range(p0, p1 + 1))
+        range_note = f"自动检测：第{p0+1}–{p1+1}页"
+    print(f"扫描范围 — {range_note}（共{len(pages_set)}页）")
 
     if args.list_captions:
         print(f"共 {len(doc)} 页，扫描范围：{len(pages_set)} 页\n")
