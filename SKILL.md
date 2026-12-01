@@ -54,6 +54,11 @@ python3 "$SK/extract_figures.py" REPORT.pdf \
    - `"diagram"` — 示意图、框架图、流程图、产业链图、地图等（无可提取数值）
    - `"table"` — 以图形形式呈现的数据表格
 
+2. **命名**（填 `title` 字段，所有图都要填）：
+   - 按图片实际内容起 5–15 字短名，如"英国Keadby电厂冷却塔"、"全球数据中心液冷市场规模"
+   - 这是 Excel sheet 名和 PPT slide 标题的来源；caption 为空或仅为"数据来源：xxx"时尤其依赖它
+   - 数据图用"主体+指标"格式（如"全球半导体市场销售额"），示意图/照片用"对象+类型"（如"数据中心液冷系统示意图"）
+
 2. **数据提取**（仅 `data_chart`，填 `chart_type` / `data` 字段）：
    - `chart_type`：`"bar"` / `"line"` / `"pie"` / `"area"` / `"scatter"`
    - `data.x_label`：X轴名称（如"年份"、"月份"）
