@@ -288,15 +288,24 @@ def add_native_chart(slide, fig, left, top, width, height):
     chart = gf.chart
     _set_chart_fonts(chart)
 
-    # 数据标签（原图有标注数字）
+    # 数据标签：显示数值，8pt Times New Roman + 楷体（ea标签）
     try:
+        from pptx.oxml.ns import qn as _qn
+        from lxml import etree as _et
         plot = chart.plots[0]
         plot.has_data_labels = True
         dl = plot.data_labels
         dl.font.size = Pt(8)
         dl.font.name = LATIN_FONT
         dl.number_format = "General"
-        # 折线图/堆积图标在中间，柱状图标在外侧顶部
+        # 注入楷体到标签 defRPr
+        txPr = dl._element.find(_qn('c:txPr'))
+        if txPr is not None:
+            for defRPr in txPr.iter(_qn('a:defRPr')):
+                ea = defRPr.find(_qn('a:ea'))
+                if ea is None:
+                    ea = _et.SubElement(defRPr, _qn('a:ea'))
+                ea.set('typeface', CJK_FONT)
         if ct in ("line",):
             dl.position = XL_LABEL_POSITION.ABOVE
         elif ct in ("stacked_bar",):
