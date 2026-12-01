@@ -38,21 +38,34 @@ def _make_ln(tag, w_pt, color=_TBL_COLOR):
     return ln
 
 
+def _reset_tbl_style(gf):
+    """移除表格默认样式（firstRow/bandRow/tableStyleId），确保单元格边框生效。"""
+    tbl_el = gf._element.graphic.graphicData.find(qn("a:tbl"))
+    if tbl_el is None:
+        return
+    tblPr = tbl_el.find(qn("a:tblPr"))
+    if tblPr is None:
+        tblPr = etree.SubElement(tbl_el, qn("a:tblPr"))
+    # 移除 firstRow / bandRow 属性
+    for attr in ("firstRow", "lastRow", "firstCol", "lastCol", "bandRow", "bandCol"):
+        if tblPr.get(attr):
+            del tblPr.attrib[attr]
+    # 替换为空白样式 ID（无任何预设颜色/线型）
+    for sid in tblPr.findall(qn("a:tableStyleId")):
+        tblPr.remove(sid)
+    etree.SubElement(tblPr, qn("a:tableStyleId")).text = \
+        "{00000000-0000-0000-0000-000000000000}"
+
+
 def _cell_borders(cell, top=0.0, bottom=0.0, left=0.0, right=0.0):
-    """设置单元格四边框（直接写 tcPr XML）。
-    OOXML DrawingML schema 规定 lnL/lnR/lnT/lnB 顺序必须严格按此顺序，
-    否则 PowerPoint 解析失败，导致整列/整行/整表不可见。
-    用 append() 按正确顺序追加，不用 insert(0)。
-    """
+    """设置单元格四边框（lnL→lnR→lnT→lnB 严格顺序 append）。"""
     tc = cell._tc
     tcPr = tc.find(qn("a:tcPr"))
     if tcPr is None:
         tcPr = etree.SubElement(tc, qn("a:tcPr"))
-    # 清除已有边框
     for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
         for el in tcPr.findall(qn(tag)):
             tcPr.remove(el)
-    # 按 schema 顺序 append：lnL → lnR → lnT → lnB
     for tag, w in (("a:lnL", left), ("a:lnR", right),
                    ("a:lnT", top),  ("a:lnB", bottom)):
         tcPr.append(_make_ln(tag, w))
@@ -231,6 +244,7 @@ def add_figure_slide(prs, fig, idx, total):
                 len(cagr_rows) + 1, n_cols,
                 Inches(right_l), cagr_top,
                 Inches(right_w), cagr_h)
+            _reset_tbl_style(gf)   # 清除默认样式，确保边框生效
             tbl = gf.table
             for c in range(n_cols):
                 tbl.columns[c].width = int(Inches(right_w) / n_cols)
@@ -464,20 +478,12 @@ def add_native_table(slide, fig, left, top, width, height):
 
     n_rows = len(rows) + 1
     gf = slide.shapes.add_table(n_rows, len(headers), left, top, width, height)
+    _reset_tbl_style(gf)   # 清除默认样式（firstRow/bandRow/styleId）
     tbl = gf.table
 
     # 列宽均分
     for c in range(len(headers)):
         tbl.columns[c].width = int(width / len(headers))
-
-    # 禁用默认表格样式（去除自带横竖线+交替背景）
-    tblPr = gf._element.graphic.graphicData.find(qn('a:tbl'))
-    if tblPr is not None:
-        first_row = tblPr.find(qn('a:tblPr'))
-        if first_row is not None:
-            for attr in ('firstRow', 'bandRow'):
-                if first_row.get(attr):
-                    del first_row.attrib[attr]
 
     # 表头行：顶线1.5pt + 栏目线0.75pt；无竖线；透明背景（转简体）
     for c, h in enumerate(headers):
