@@ -147,7 +147,7 @@ def build_data_sheet(wb, fig, idx):
                      "skip": "已跳过"}.get(ftype, ftype)
         ws.cell(row=IMG_ROWS + 2, column=1,
                 value=f"类型：{type_label}").font = NOTE_FONT
-        if note:
+        if note and note != "ok":
             ws.cell(row=IMG_ROWS + 3, column=1,
                     value=f"备注：{note}").font = NOTE_FONT
         return
