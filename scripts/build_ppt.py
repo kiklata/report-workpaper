@@ -20,6 +20,37 @@ except ImportError:
     print("错误：需要 python-pptx\n  pip install python-pptx", file=sys.stderr)
     sys.exit(1)
 
+# ── 三线表边框规范：顶线1.5pt / 栏目线0.75pt / 底线1.5pt；无竖线；无背景 ──
+_TBL_THICK = 1.5    # pt — 顶线/底线
+_TBL_MID   = 0.75   # pt — 栏目线（表头底部）
+_TBL_COLOR = "1F3864"
+
+
+def _make_ln(tag, w_pt, color=_TBL_COLOR):
+    """构建 a:lnT/B/L/R 元素；w_pt=0 → noFill（隐藏）。"""
+    ln = etree.Element(qn(tag))
+    if w_pt == 0:
+        etree.SubElement(ln, qn("a:noFill"))
+    else:
+        ln.set("w", str(int(w_pt * 12700)))
+        sf = etree.SubElement(ln, qn("a:solidFill"))
+        etree.SubElement(sf, qn("a:srgbClr"), val=color)
+    return ln
+
+
+def _cell_borders(cell, top=0.0, bottom=0.0, left=0.0, right=0.0):
+    """设置单元格四边框（直接写 tcPr XML）。"""
+    tc = cell._tc
+    tcPr = tc.find(qn("a:tcPr"))
+    if tcPr is None:
+        tcPr = etree.SubElement(tc, qn("a:tcPr"))
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for el in tcPr.findall(qn(tag)):
+            tcPr.remove(el)
+    for tag, w in (("a:lnL", left), ("a:lnR", right),
+                   ("a:lnT", top),  ("a:lnB", bottom)):
+        tcPr.insert(0, _make_ln(tag, w))
+
 try:
     from PIL import Image as PILImage
     HAS_PIL = True
@@ -188,16 +219,19 @@ def add_figure_slide(prs, fig, idx, total):
             tbl = gf.table
             for c in range(n_cols):
                 tbl.columns[c].width = int(Inches(right_w) / n_cols)
+            # CAGR表同样三线表格式
             for c, h in enumerate(td["headers"]):
                 cell = tbl.cell(0, c)
                 cell.text = str(h)
                 p = cell.text_frame.paragraphs[0]
                 if p.runs:
                     r = p.runs[0]; r.font.bold = True
-                    r.font.size = Pt(9); r.font.color.rgb = RGBColor(0xFF,0xFF,0xFF)
+                    r.font.size = Pt(9)
+                    r.font.color.rgb = RGBColor(0x1A, 0x1A, 0x2E)
                     _set_run_fonts(r)
-                cell.fill.solid()
-                cell.fill.fore_color.rgb = RGBColor(0x2C, 0x3E, 0x7A)
+                _cell_borders(cell, top=_TBL_THICK, bottom=_TBL_MID, left=0, right=0)
+                cell.fill.background()
+            n_cr = len(cagr_rows)
             for r_i, row in enumerate(cagr_rows):
                 for c_i in range(n_cols):
                     v = row[c_i] if c_i < len(row) else ""
@@ -207,6 +241,9 @@ def add_figure_slide(prs, fig, idx, total):
                     if p.runs:
                         r0 = p.runs[0]; r0.font.size = Pt(9)
                         _set_run_fonts(r0)
+                    _cell_borders(cell, top=0, left=0, right=0,
+                                  bottom=_TBL_THICK if r_i == n_cr - 1 else 0)
+                    cell.fill.background()
         if not repro_ok:
             data = fig.get("data") or {}
             series_list = data.get("series") or []
@@ -346,7 +383,16 @@ def add_native_table(slide, fig, left, top, width, height):
     for c in range(len(headers)):
         tbl.columns[c].width = int(width / len(headers))
 
-    # 表头
+    # 禁用默认表格样式（去除自带横竖线+交替背景）
+    tblPr = gf._element.graphic.graphicData.find(qn('a:tbl'))
+    if tblPr is not None:
+        first_row = tblPr.find(qn('a:tblPr'))
+        if first_row is not None:
+            for attr in ('firstRow', 'bandRow'):
+                if first_row.get(attr):
+                    del first_row.attrib[attr]
+
+    # 表头行：顶线1.5pt + 栏目线0.75pt；无竖线；透明背景
     for c, h in enumerate(headers):
         cell = tbl.cell(0, c)
         cell.text = str(h)
@@ -355,12 +401,14 @@ def add_native_table(slide, fig, left, top, width, height):
             r = p.runs[0]
             r.font.bold = True
             r.font.size = Pt(10)
-            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            r.font.color.rgb = RGBColor(0x1A, 0x1A, 0x2E)  # 深黑（白底表头）
             _set_run_fonts(r)
-        cell.fill.solid()
-        cell.fill.fore_color.rgb = RGBColor(0x2C, 0x3E, 0x7A)
+        _cell_borders(cell, top=_TBL_THICK, bottom=_TBL_MID,
+                              left=0, right=0)
+        cell.fill.background()  # 无背景
 
-    # 数据行
+    # 数据行：无竖线；末行加底线1.5pt；透明背景
+    n_r = len(rows)
     for r_i, row in enumerate(rows):
         for c_i in range(len(headers)):
             v = row[c_i] if c_i < len(row) else ""
@@ -370,10 +418,11 @@ def add_native_table(slide, fig, left, top, width, height):
             if p.runs:
                 r0 = p.runs[0]
                 r0.font.size = Pt(9)
+                r0.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
                 _set_run_fonts(r0)
-            if r_i % 2 == 0:
-                cell.fill.solid()
-                cell.fill.fore_color.rgb = RGBColor(0xEF, 0xF2, 0xF7)
+            _cell_borders(cell, top=0, left=0, right=0,
+                                  bottom=_TBL_THICK if r_i == n_r - 1 else 0)
+            cell.fill.background()  # 无背景，无隔行变色
     return True
 
 
