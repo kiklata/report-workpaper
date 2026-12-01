@@ -268,7 +268,10 @@ def add_figure_slide(prs, fig, idx, total):
                     if p.runs:
                         r0 = p.runs[0]; r0.font.size = Pt(9)
                         _set_run_fonts(r0)
-                    _cell_borders(cell, top=0, left=0, right=0,
+                    # 关键：第一数据行顶线=栏目线0.75pt（相邻边框解析需要，
+                    # noFill会吃掉表头的lnB）
+                    row_top = _TBL_MID if r_i == 0 else 0
+                    _cell_borders(cell, top=row_top, left=0, right=0,
                                   bottom=_TBL_THICK if r_i == n_cr - 1 else 0)
                     cell.fill.background()
         if not repro_ok:
@@ -475,7 +478,7 @@ def add_native_table(slide, fig, left, top, width, height):
                               left=0, right=0)
         cell.fill.background()  # 无背景
 
-    # 数据行：无竖线；末行加底线1.5pt；透明背景
+    # 数据行：第一行顶线=栏目线0.75pt（否则相邻边框noFill会吃掉表头底线）
     n_r = len(rows)
     for r_i, row in enumerate(rows):
         for c_i in range(len(headers)):
@@ -488,9 +491,10 @@ def add_native_table(slide, fig, left, top, width, height):
                 r0.font.size = Pt(9)
                 r0.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
                 _set_run_fonts(r0)
-            _cell_borders(cell, top=0, left=0, right=0,
-                                  bottom=_TBL_THICK if r_i == n_r - 1 else 0)
-            cell.fill.background()  # 无背景，无隔行变色
+            row_top = _TBL_MID if r_i == 0 else 0
+            _cell_borders(cell, top=row_top, left=0, right=0,
+                          bottom=_TBL_THICK if r_i == n_r - 1 else 0)
+            cell.fill.background()
     return True
 
 
