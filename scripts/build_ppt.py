@@ -389,32 +389,36 @@ def add_native_chart(slide, fig, left, top, width, height):
                 break
             hex_c = colors_hex[idx]
             sp = ser._element
-            # 移除已有 spPr 再重建
+            # 移除已有 spPr
             for old in sp.findall(qn('c:spPr')):
                 sp.remove(old)
-            spPr = etree.SubElement(sp, qn('c:spPr'))
+            # 重建 spPr（schema位置：在 c:tx 之后、c:cat/c:val 之前）
+            spPr = etree.Element(qn('c:spPr'))
             solidFill = etree.SubElement(spPr, qn('a:solidFill'))
             etree.SubElement(solidFill, qn('a:srgbClr'), val=hex_c)
-            # 无边框
             ln = etree.SubElement(spPr, qn('a:ln'))
             etree.SubElement(ln, qn('a:noFill'))
+            # 插入位置：c:tx 之后（或 c:order 之后若无 tx），c:cat 之前
+            anchor = sp.find(qn('c:cat'))
+            if anchor is None:
+                anchor = sp.find(qn('c:val'))
+            if anchor is not None:
+                anchor.addprevious(spPr)
+            else:
+                sp.append(spPr)
     except Exception:
         pass
 
-    # ── 网格线（水平浅灰虚线，仿原图） ───────────────────────────
+    # ── 网格线（水平浅灰虚线，仿原图）———————————————————
+    # 用 python-pptx 的 format.line API，自动生成正确的 c:spPr 位置
     if ct not in ("pie",):
         try:
+            from pptx.dml.color import RGBColor as _RGB
             va = chart.value_axis
             maj = va.major_gridlines
             if maj is not None:
-                maj_spPr = maj._element
-                for old in maj_spPr.findall(qn('a:spPr')):
-                    maj_spPr.remove(old)
-                sp2 = etree.SubElement(maj_spPr, qn('a:spPr'))
-                ln2 = etree.SubElement(sp2, qn('a:ln'), w="6350")  # 0.5pt
-                sf2 = etree.SubElement(ln2, qn('a:solidFill'))
-                etree.SubElement(sf2, qn('a:srgbClr'), val="D0D0D0")
-                etree.SubElement(ln2, qn('a:prstDash'), val="dash")
+                maj.format.line.color.rgb = _RGB(0xD0, 0xD0, 0xD0)
+                maj.format.line.width = Pt(0.5)
         except Exception:
             pass
 
