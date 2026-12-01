@@ -9,37 +9,12 @@
 import argparse, json, os, re, sys, tempfile
 
 try:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib import font_manager
-    from matplotlib.patches import Rectangle
-    HAS_MPL = True
-except ImportError:
-    HAS_MPL = False
-
-# CJK 字体（Linux: Noto Sans CJK）
-def _cjk_font():
-    for fp in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-               "/System/Library/Fonts/PingFang.ttc"):
-        if os.path.exists(fp):
-            return fp
-    return None
-
-
-def _mpl_setup():
-    fp = _cjk_font()
-    if fp:
-        font_manager.fontManager.addfont(fp)
-        prop = font_manager.FontProperties(fname=fp)
-        plt.rcParams["font.family"] = prop.get_name()
-    plt.rcParams["axes.unicode_minus"] = False
-
-try:
     from pptx import Presentation
-    from pptx.util import Inches, Pt
+    from pptx.util import Inches, Pt, Emu
     from pptx.dml.color import RGBColor
     from pptx.oxml.ns import qn
+    from pptx.chart.data import ChartData
+    from pptx.enum.chart import XL_CHART_TYPE
     from lxml import etree
 except ImportError:
     print("错误：需要 python-pptx\n  pip install python-pptx", file=sys.stderr)
@@ -117,33 +92,29 @@ def add_text(slide, l, t, w, h, lines, size=10, color=None):
     return box
 
 
-def add_figure_slide(prs, fig, idx, total, chart_png=None):
+def add_figure_slide(prs, fig, idx, total):
     slide = prs.slides.add_slide(prs.slide_layouts[6])  # blank
     cap = _slide_title(fig)
     page = fig.get("page", "")
     ftype = fig.get("type") or "diagram"
-    # 有复现图表PNG时优先用，否则用原图
-    img = chart_png or fig.get("img", "")
 
     # 标题
-    add_text(slide, 0.35, 0.15, 11.5, 0.6,
-             [(cap[:90], True, 16)])
-    # 页码与序号
-    add_text(slide, 11.9, 0.15, 1.1, 0.4,
-             [(f"第{page}页", False, 9)], color=GRAY)
-    add_text(slide, 11.9, 0.45, 1.1, 0.4,
-             [(f"{idx}/{total}", False, 9)], color=GRAY)
+    add_text(slide, 0.35, 0.15, 11.5, 0.6, [(cap[:90], True, 16)])
+    add_text(slide, 11.9, 0.15, 1.1, 0.4, [(f"第{page}页", False, 9)], color=GRAY)
+    add_text(slide, 11.9, 0.45, 1.1, 0.4, [(f"{idx}/{total}", False, 9)], color=GRAY)
 
-    # 图片（data_chart/有描述 左侧 7.5"，diagram无描述 居中放大）
+    # 布局：左侧原图 7.5"，右侧描述+复现
     has_desc = bool((fig.get("description") or {}).get("before") or
                     (fig.get("description") or {}).get("caption"))
-    right_panel = (ftype == "data_chart") or has_desc
+    right_panel = (ftype in ("data_chart", "table")) or has_desc
 
-    if img and os.path.exists(img):
+    # ── 左侧：原图截图 ──────────────────────────────────────────
+    orig_img = fig.get("img", "")
+    if orig_img and os.path.exists(orig_img):
         img_w_in = 7.5 if right_panel else 11.5
         try:
             if HAS_PIL:
-                with PILImage.open(img) as im:
+                with PILImage.open(orig_img) as im:
                     iw, ih = im.size
                 aspect = ih / iw if iw else 1
             else:
@@ -156,179 +127,190 @@ def add_figure_slide(prs, fig, idx, total, chart_png=None):
                 img_w = int(img_h / aspect)
             left = Inches(0.35) if right_panel else \
                    int((13.33 - img_w / 914400) / 2 * 914400)
-            slide.shapes.add_picture(img, left, Inches(0.85), img_w, img_h)
+            slide.shapes.add_picture(orig_img, left, Inches(0.85), img_w, img_h)
         except Exception:
-            slide.shapes.add_picture(img, Inches(0.35), Inches(0.85),
-                                     Inches(7.5))
+            slide.shapes.add_picture(orig_img, Inches(0.35), Inches(0.85), Inches(7.5))
 
-    # 右侧文字栏（描述 + 可选数据摘要）
-    if right_panel:
-        desc = fig.get("description") or {}
-        lines = []
+    # ── 右侧面板 ────────────────────────────────────────────────
+    if not right_panel:
+        add_text(slide, 11.4, 7.05, 1.6, 0.35,
+                 [(TYPE_LABEL.get(ftype, ftype), False, 8)], color=GRAY)
+        return
 
-        # 描述文字（before）
-        before = (desc.get("before") or "").strip()
-        if before:
-            # 截断过长文字，按换行分段
-            for para in before.split('\n')[:4]:
-                para = para.strip()
-                if para:
-                    lines.append((para[:200], False, 10))
-            lines.append(("", False, 6))
+    right_l, right_t = 8.0, 0.85
+    right_w, right_h = 5.0, 6.3
 
-        # 图注 / 资料来源
-        caption_line = (desc.get("caption") or "").strip()
-        if caption_line:
-            lines.append((caption_line[:160], False, 9))
-            lines.append(("", False, 6))
+    # 1. 描述文字（上部）
+    desc = fig.get("description") or {}
+    lines = []
+    before = (desc.get("before") or "").strip()
+    if before:
+        for para in before.split('\n')[:4]:
+            if para.strip():
+                lines.append((para.strip()[:200], False, 10))
+        lines.append(("", False, 5))
+    caption_line = (desc.get("caption") or "").strip()
+    if caption_line:
+        lines.append((caption_line[:160], False, 9))
+        lines.append(("", False, 5))
 
-        # OCR补充已删除（PDF有文字层，直接提取即可）
+    # 2. 复现图表/表格（下部，占右侧下半部分）
+    repro_ok = False
+    repro_top = Inches(right_t + 0.1 + (len(lines) * 0.22 if lines else 0))
+    chart_avail_h = Inches(right_h) - (repro_top - Inches(right_t))
+    if chart_avail_h < Inches(2.0):
+        repro_top = Inches(right_t + 1.5)
+        chart_avail_h = Inches(right_h - 1.5)
 
-        # 数据摘要（data_chart且无复现图时显示；有复现图时图已包含数据）
-        if ftype == "data_chart" and not chart_png:
+    if ftype == "data_chart":
+        repro_ok = add_native_chart(
+            slide, fig,
+            Inches(right_l), repro_top,
+            Inches(right_w), chart_avail_h)
+        if not repro_ok:
+            # 无数据则显示数值摘要
             data = fig.get("data") or {}
-            series = data.get("series") or []
-            lines.append((f"图表类型：{fig.get('chart_type', '?')}  "
-                          f"X：{data.get('x_label','')}  Y：{data.get('y_label','')}", True, 10))
-            lines.append(("", False, 5))
-            for s in series[:6]:
-                name = s.get("name", "")
+            series_list = data.get("series") or []
+            lines.append((f"图表类型：{fig.get('chart_type','?')}  "
+                           f"X：{data.get('x_label','')}  Y：{data.get('y_label','')}", True, 10))
+            for s in series_list[:5]:
                 vals = s.get("values") or []
                 xs = s.get("x") or []
-                if vals and vals[0] is not None:
+                if vals and any(v is not None for v in vals):
                     pairs = "  ".join(f"{xs[i]}:{vals[i]}" for i in range(min(5, len(vals)))
                                       if vals[i] is not None)
-                    more = " …" if len(vals) > 5 else ""
-                    lines.append((f"● {name or '—'}", True, 10))
-                    lines.append((pairs + more, False, 9))
+                    lines.append((f"● {s.get('name','')}", True, 10))
+                    lines.append((pairs + (" …" if len(vals) > 5 else ""), False, 9))
             note = fig.get("note", "")
             if note and note != "ok":
-                lines.append(("", False, 5))
                 lines.append((f"备注：{note[:120]}", False, 9))
 
-        if lines:
-            add_text(slide, 8.1, 0.85, 4.9, 6.3, lines)
+    elif ftype == "table":
+        repro_ok = add_native_table(
+            slide, fig,
+            Inches(right_l), repro_top,
+            Inches(right_w), chart_avail_h)
 
-    # 底部类型角标
+    if lines:
+        # 文字栏高度 = 描述部分
+        desc_h = min(repro_top - Inches(right_t), Inches(right_h))
+        add_text(slide, right_l, right_t, right_w, desc_h / 914400, lines)
+    elif not repro_ok and right_panel:
+        # 没描述也没复现，补一行类型说明
+        add_text(slide, right_l, right_t, right_w, 0.4,
+                 [(TYPE_LABEL.get(ftype, ftype), False, 10)], color=GRAY)
+
     add_text(slide, 11.4, 7.05, 1.6, 0.35,
              [(TYPE_LABEL.get(ftype, ftype), False, 8)], color=GRAY)
 
 
-def render_chart_png(fig, outdir):
-    """用 matplotlib 从 manifest data 渲染复现图表PNG。
-    返回PNG路径；无数据或渲染失败返回 None。
-    """
-    if not HAS_MPL:
-        return None
-    ftype = fig.get("type")
-    if ftype != "data_chart":
-        return None
+def _set_chart_fonts(chart, size=10):
+    """图表全局字体：西文Times New Roman + 中文楷体（a:ea注入XML）。"""
+    chart.font.size = Pt(size)
+    chart.font.name = LATIN_FONT
+    txPr = chart._chartSpace.find(qn('c:txPr'))
+    if txPr is not None:
+        for defRPr in txPr.iter(qn('a:defRPr')):
+            ea = defRPr.find(qn('a:ea'))
+            if ea is None:
+                ea = etree.SubElement(defRPr, qn('a:ea'))
+            ea.set('typeface', CJK_FONT)
+
+
+def add_native_chart(slide, fig, left, top, width, height):
+    """python-pptx原生图表对象（可编辑，数据与Excel同源）。
+    返回True成功；无有效数据返回False（调用方回退用原图）。"""
     data = fig.get("data") or {}
     series = data.get("series") or []
-    # 所有series都无有效数值则跳过
     if not series or not any(
             any(v is not None for v in (s.get("values") or [])) for s in series):
-        return None
+        return False
 
-    _mpl_setup()
-    try:
-        figm, ax = plt.subplots(figsize=(9, 5.2), dpi=150)
-        ct = fig.get("chart_type") or "bar"
-        x_vals = None
-        for s in series:
-            if s.get("x"):
-                x_vals = s["x"]; break
+    x_vals = None
+    for s in series:
+        if s.get("x"):
+            x_vals = s["x"]; break
+    n = max(len(s.get("values") or []) for s in series)
+    cats = [str(x_vals[i]) if x_vals and i < len(x_vals) else str(i + 1)
+            for i in range(n)]
 
-        all_vals = []
-        for s in series:
-            for v in (s.get("values") or []):
-                if v is not None:
-                    all_vals.append(v)
-        if not all_vals:
-            plt.close(figm); return None
-        n = max(len(s.get("values") or []) for s in series)
-        idx = list(range(n))
-        labels = [str(x_vals[i]) if x_vals and i < len(x_vals) else str(i + 1)
-                  for i in range(n)]
+    cd = ChartData()
+    cd.categories = cats
+    for s in series:
+        vals = s.get("values") or []
+        cd.add_series(s.get("name") or "系列",
+                      [v if v is not None else 0 for v in vals])
 
-        width = 0.8 / max(1, len(series))
-        for si, s in enumerate(series):
-            vals = s.get("values") or []
-            vs = [v if v is not None else 0 for v in vals]
-            offs = [(i + si * width) for i in range(n)]
-            if ct == "line":
-                ax.plot(labels, vs, marker="o", label=s.get("name", ""))
-            elif ct == "pie":
-                # 饼图只支持单系列
-                if si == 0:
-                    ax.pie(vs, labels=[x_vals[i] if x_vals and i < len(x_vals)
-                                       else s.get("name", "") for i in range(n)],
-                           autopct="%1.1f%%")
-                    ax.axis("equal")
-            else:  # bar / area
-                offs = [i + si * width - 0.4 + width/2 for i in range(n)]
-                if ct == "area":
-                    ax.fill_between(range(n), vs, alpha=0.5, label=s.get("name", ""))
-                else:
-                    ax.bar(offs, vs, width=width * 0.9, label=s.get("name", ""))
+    ct = fig.get("chart_type") or "bar"
+    ct_map = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED,
+              "line": XL_CHART_TYPE.LINE,
+              "pie": XL_CHART_TYPE.PIE,
+              "area": XL_CHART_TYPE.AREA}
+    gf = slide.shapes.add_chart(ct_map.get(ct, XL_CHART_TYPE.COLUMN_CLUSTERED),
+                                left, top, width, height, cd)
+    chart = gf.chart
+    _set_chart_fonts(chart)
 
-        if ct != "pie":
-            if len(series) > 1:
-                ax.legend(fontsize=9)
-            ax.set_xlabel(data.get("x_label", ""), fontsize=11)
-            ax.set_ylabel(data.get("y_label", ""), fontsize=11)
-            ax.set_title(fig.get("title", ""), fontsize=13)
-            ax.grid(axis="y", alpha=0.3)
-            if ct == "bar":
-                ax.set_xticks([(i + width * (len(series)-1) / 2) for i in range(n)])
-                ax.set_xticklabels(labels, rotation=45 if len(labels) > 8 else 0,
-                                   fontsize=9)
-
-        out = os.path.join(outdir, f"{fig['id']}_repro.png")
-        figm.tight_layout()
-        figm.savefig(out, bbox_inches="tight", facecolor="white")
-        plt.close(figm)
-        return out
-    except Exception as e:
-        try: plt.close("all")
-        except Exception: pass
-        return None
+    if ct != "pie":
+        try:
+            chart.category_axis.has_title = True
+            chart.category_axis.axis_title.text_frame.text = \
+                data.get("x_label", "")
+            chart.value_axis.has_title = True
+            chart.value_axis.axis_title.text_frame.text = \
+                data.get("y_label", "")
+        except Exception:
+            pass
+    chart.has_legend = len(series) > 1
+    return True
 
 
-def render_table_png(fig, outdir):
-    """用 matplotlib 把 table_data 渲染为表格PNG，供PPT嵌入。"""
-    if not HAS_MPL:
-        return None
-    if fig.get("type") != "table":
-        return None
+def add_native_table(slide, fig, left, top, width, height):
+    """python-pptx原生表格（管线/指南/路径等table类型）。
+    返回True成功；无table_data返回False。"""
     td = fig.get("table_data") or {}
     headers = td.get("headers") or []
     rows = td.get("rows") or []
     if not headers or not rows:
-        return None
-    _mpl_setup()
-    try:
-        fig_m, ax = plt.subplots(figsize=(11, max(2.5, len(rows) * 0.45 + 0.8)), dpi=150)
-        ax.axis("off")
-        t = ax.table(cellText=[[str(v or "") for v in row] for row in rows],
-                     colLabels=headers, loc="center", cellLoc="center")
-        t.auto_set_font_size(False)
-        t.set_fontsize(10)
-        t.scale(1, 1.5)
-        # 表头背景色
-        for c in range(len(headers)):
-            t[(0, c)].set_facecolor("#2C3E7A")
-            t[(0, c)].set_text_props(color="white", fontweight="bold")
-        ax.set_title(fig.get("title", ""), fontsize=13, pad=8)
-        fig_m.tight_layout()
-        out = os.path.join(outdir, f"{fig['id']}_repro.png")
-        fig_m.savefig(out, bbox_inches="tight", facecolor="white")
-        plt.close(fig_m)
-        return out
-    except Exception:
-        try: plt.close("all")
-        except Exception: pass
-        return None
+        return False
+
+    n_rows = len(rows) + 1
+    gf = slide.shapes.add_table(n_rows, len(headers), left, top, width, height)
+    tbl = gf.table
+
+    # 列宽均分
+    for c in range(len(headers)):
+        tbl.columns[c].width = int(width / len(headers))
+
+    # 表头
+    for c, h in enumerate(headers):
+        cell = tbl.cell(0, c)
+        cell.text = str(h)
+        p = cell.text_frame.paragraphs[0]
+        if p.runs:
+            r = p.runs[0]
+            r.font.bold = True
+            r.font.size = Pt(10)
+            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            _set_run_fonts(r)
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = RGBColor(0x2C, 0x3E, 0x7A)
+
+    # 数据行
+    for r_i, row in enumerate(rows):
+        for c_i in range(len(headers)):
+            v = row[c_i] if c_i < len(row) else ""
+            cell = tbl.cell(r_i + 1, c_i)
+            cell.text = str(v if v is not None else "")
+            p = cell.text_frame.paragraphs[0]
+            if p.runs:
+                r0 = p.runs[0]
+                r0.font.size = Pt(9)
+                _set_run_fonts(r0)
+            if r_i % 2 == 0:
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = RGBColor(0xEF, 0xF2, 0xF7)
+    return True
 
 
 def main():
@@ -343,32 +325,27 @@ def main():
     figures = [x for x in manifest.get("figures", [])
                if (x.get("type") or "") != "skip"]
 
-    # 用 matplotlib 直接渲染复现图表/表格 PNG
-    tmpdir = tempfile.mkdtemp(prefix="ppt_charts_")
-    reproduced = {}
-    for fig in figures:
-        png = render_chart_png(fig, tmpdir) or render_table_png(fig, tmpdir)
-        if png:
-            reproduced[fig["id"]] = png
-
     prs = Presentation()
     prs.slide_width = Inches(13.33)
     prs.slide_height = Inches(7.5)
 
-    add_title_slide(prs, args.title,
-                    f"共 {len(figures)} 个图表 · 内部存档")
+    add_title_slide(prs, args.title, f"共 {len(figures)} 个图表 · 内部存档")
     n_repro = 0
     for idx, fig in enumerate(figures, 1):
-        chart_png = reproduced.get(fig.get("id"))
-        if chart_png:
+        add_figure_slide(prs, fig, idx, len(figures))
+        ftype = fig.get("type") or ""
+        has_data = (ftype == "data_chart" and fig.get("data") and
+                    any(any(v is not None for v in (s.get("values") or []))
+                        for s in (fig["data"].get("series") or [])))
+        has_table = (ftype == "table" and fig.get("table_data") and
+                     fig["table_data"].get("headers"))
+        if has_data or has_table:
             n_repro += 1
-        add_figure_slide(prs, fig, idx, len(figures), chart_png)
-        flag = "[复现图] " if chart_png else ""
+        flag = "[复现] " if (has_data or has_table) else ""
         print(f"  [{idx}/{len(figures)}] {flag}{fig.get('title', '')[:50]}")
 
     prs.save(args.out)
-    import shutil; shutil.rmtree(tmpdir, ignore_errors=True)
-    print(f"\n完成：{args.out}（1封面 + {len(figures)} 页，{n_repro}页用复现图表）")
+    print(f"\n完成：{args.out}（1封面 + {len(figures)} 页，{n_repro}页含复现图/表）")
 
 
 if __name__ == "__main__":
