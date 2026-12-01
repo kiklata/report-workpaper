@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""build_chart_excel.py — 图表底稿 Excel 组装器
+
+用法：
+    python3 build_chart_excel.py figures.json --out 图表底稿.xlsx
+
+每张图一个 sheet：
+  data_chart → 左侧原始截图 | 右侧复现图表 | 底部数据表格
+  diagram    → 左侧原始截图 + 类型标注
+"""
+import argparse, json, os, sys
+
+try:
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.chart import BarChart, LineChart, PieChart, AreaChart
+    from openpyxl.chart import Reference, Series
+except ImportError:
+    print("错误：需要 openpyxl\n  pip install openpyxl", file=sys.stderr); sys.exit(1)
+
+try:
+    from PIL import Image as PILImage
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+# ── 样式常量 ───────────────────────────────────────────────
+RED_FILL  = PatternFill("solid", fgColor="C0392B")
+BLUE_FILL = PatternFill("solid", fgColor="2C3E7A")
+GRAY_FILL = PatternFill("solid", fgColor="7F8C8D")
+HDR_FONT  = Font(bold=True, color="FFFFFF", size=11)
+NOTE_FONT = Font(italic=True, color="888888", size=9)
+THIN      = Side(style="thin", color="CCCCCC")
+THIN_BDR  = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+
+IMG_COLS      = 5    # 原始截图占 A-E 列
+IMG_ROWS      = 22   # 原始截图占用行数
+CHART_COL     = 7    # 复现图表从 G 列开始
+CHART_COLS    = 10   # 复现图表宽度（列数）
+DATA_ROW_OFF  = 3    # 数据表格在截图下方空几行开始
+
+
+def _img_size(path, max_w=480):
+    if HAS_PIL and os.path.exists(path):
+        with PILImage.open(path) as im:
+            w, h = im.size
+        scale = min(1.0, max_w / w)
+        return int(w * scale), int(h * scale)
+    return max_w, max_w
+
+
+def insert_img(ws, path, anchor, max_w=480):
+    if not (path and os.path.exists(path)):
+        return
+    w, h = _img_size(path, max_w)
+    img = XLImage(path)
+    img.width, img.height, img.anchor = w, h, anchor
+    ws.add_image(img)
+
+
+def safe_name(caption, idx):
+    name = caption.strip()
+    for ch in r'\/:*?[]':
+        name = name.replace(ch, '')
+    name = name[:27].strip()
+    return f"{idx:02d}_{name}" if name else f"图{idx:02d}"
+
+
+def header_cell(ws, row, col, text, fill=RED_FILL, span_end_col=None):
+    cell = ws.cell(row=row, column=col, value=text)
+    cell.fill = fill; cell.font = HDR_FONT
+    cell.alignment = Alignment(horizontal="center", vertical="center")
+    if span_end_col and span_end_col > col:
+        ws.merge_cells(
+            start_row=row, start_column=col,
+            end_row=row,   end_column=span_end_col)
+
+
+def make_chart(ws, fig, dr, dc, n_rows, n_series):
+    """dr/dc = 数据表头所在行列；返回openpyxl图表对象。"""
+    chart_type = fig.get("chart_type") or "bar"
+    cls = {"bar": BarChart, "line": LineChart,
+           "pie": PieChart, "area": AreaChart}.get(chart_type, BarChart)
+    ch = cls()
+    ch.style = 10
+    ch.width, ch.height = 16, 9.5
+
+    data = fig.get("data") or {}
+    if chart_type != "pie":
+        ch.y_axis.title = data.get("y_label", "")
+        ch.x_axis.title = data.get("x_label", "")
+        ch.x_axis.delete = False
+        ch.y_axis.delete = False
+
+    for s in range(n_series):
+        col = dc + 1 + s
+        ref = Reference(ws, min_col=col, max_col=col,
+                        min_row=dr + 1, max_row=dr + n_rows)
+        title = ws.cell(row=dr, column=col).value or f"系列{s+1}"
+        ch.series.append(Series(ref, title_from_data=False, title=title))
+
+    if chart_type != "pie" and n_rows:
+        xref = Reference(ws, min_col=dc, max_col=dc,
+                         min_row=dr + 1, max_row=dr + n_rows)
+        ch.set_categories(xref)
+    return ch
+
+
+def build_data_sheet(wb, fig, idx):
+    ws = wb.create_sheet(title=safe_name(fig.get("caption", ""), idx)[:31])
+    cap = fig.get("caption", "")
+    page = fig.get("page", "")
+    ftype = fig.get("type") or "diagram"
+    img = fig.get("img", "")
+    note = fig.get("note", "")
+
+    # 列宽
+    for c in range(1, IMG_COLS + 1):
+        ws.column_dimensions[get_column_letter(c)].width = 13
+    for c in range(CHART_COL, CHART_COL + CHART_COLS):
+        ws.column_dimensions[get_column_letter(c)].width = 11
+    ws.row_dimensions[1].height = 24
+
+    # 左侧标题带
+    header_cell(ws, 1, 1, f"原始截图 | 第{page}页 | {cap[:60]}",
+                span_end_col=IMG_COLS)
+    for r in range(2, IMG_ROWS + 2):
+        ws.row_dimensions[r].height = 15
+    insert_img(ws, img, "A2", max_w=460)
+
+    # 示意图/表格：只有截图，写类型标注后返回
+    if ftype != "data_chart":
+        type_label = {"diagram": "示意图/流程图（无可复现数值数据）",
+                     "table": "数据表格（见原文）",
+                     "skip": "已跳过"}.get(ftype, ftype)
+        ws.cell(row=IMG_ROWS + 2, column=1,
+                value=f"类型：{type_label}").font = NOTE_FONT
+        if note:
+            ws.cell(row=IMG_ROWS + 3, column=1,
+                    value=f"备注：{note}").font = NOTE_FONT
+        return
+
+    # data_chart：右侧复现图表标题带
+    header_cell(ws, 1, CHART_COL, "复现图表",
+                fill=BLUE_FILL, span_end_col=CHART_COL + CHART_COLS - 1)
+
+    data = fig.get("data") or {}
+    series = data.get("series") or []
+    if not series:
+        ws.cell(row=IMG_ROWS + 2, column=1,
+                value="数据图表但未提取到数据（check note）").font = NOTE_FONT
+        return
+
+    x_label = data.get("x_label", "")
+    n_series = len(series)
+    n_rows = max(len(s.get("values") or []) for s in series)
+    x_vals = None
+    for s in series:
+        if s.get("x"):
+            x_vals = s["x"]; break
+
+    # 数据表格
+    dr = IMG_ROWS + DATA_ROW_OFF
+    header_cell(ws, dr - 1, 1, "提取数据", fill=GRAY_FILL,
+                span_end_col=1 + n_series)
+    ws.cell(row=dr, column=1, value=x_label or "X").font = Font(bold=True)
+    for s_i, s in enumerate(series):
+        c = ws.cell(row=dr, column=2 + s_i,
+                    value=s.get("name") or f"系列{s_i+1}")
+        c.font = Font(bold=True); c.border = THIN_BDR
+    for r_i in range(n_rows):
+        xv = x_vals[r_i] if (x_vals and r_i < len(x_vals)) else r_i + 1
+        c = ws.cell(row=dr + 1 + r_i, column=1, value=xv)
+        c.border = THIN_BDR
+        for s_i, s in enumerate(series):
+            vals = s.get("values") or []
+            v = vals[r_i] if r_i < len(vals) else None
+            c = ws.cell(row=dr + 1 + r_i, column=2 + s_i, value=v)
+            c.border = THIN_BDR
+
+    if note and note != "ok":
+        ws.cell(row=dr + n_rows + 2, column=1,
+                value=f"备注：{note}").font = NOTE_FONT
+
+    # 复现图表
+    ch = make_chart(ws, fig, dr, 1, n_rows, n_series)
+    ws.add_chart(ch, f"{get_column_letter(CHART_COL)}2")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="图表底稿 Excel 组装器")
+    ap.add_argument("manifest", help="figures.json（AI已填type/data）")
+    ap.add_argument("--out", default="图表底稿.xlsx", help="输出xlsx")
+    args = ap.parse_args()
+
+    with open(args.manifest, encoding='utf-8') as f:
+        manifest = json.load(f)
+    figures = [f for f in manifest.get("figures", [])
+               if (f.get("type") or "") != "skip"]
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for idx, fig in enumerate(figures, 1):
+        build_data_sheet(wb, fig, idx)
+        print(f"  [{idx}/{len(figures)}] {fig.get('caption', '')[:50]}")
+
+    wb.save(args.out)
+    print(f"\n完成：{args.out}（{len(figures)} 个图表sheet）")
+
+
+if __name__ == "__main__":
+    main()

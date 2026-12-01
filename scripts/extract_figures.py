@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""extract_figures.py — PDF研报图表提取器
+
+用法：
+    python3 extract_figures.py REPORT.pdf --list-captions
+    python3 extract_figures.py REPORT.pdf --outdir figures/ --out figures.json
+    python3 extract_figures.py REPORT.pdf --outdir figures/ --out figures.json --pages 10-80
+    python3 extract_figures.py REPORT.pdf --outdir figures/ --out figures.json --all-images
+"""
+import argparse, json, os, re, sys
+
+try:
+    import fitz  # pymupdf
+except ImportError:
+    print("错误：需要 pymupdf\n  pip install pymupdf", file=sys.stderr)
+    sys.exit(1)
+
+# 匹配"图1："/"图表2："/"Figure 3:" 等中英文图注开头
+CAPTION_RE = re.compile(
+    r'^(图表?|Figure|Fig\.?)\s*[\d一二三四五六七八九十百]+\s*[：:\.、\s]',
+    re.IGNORECASE
+)
+SOURCE_RE = re.compile(r'^(资料来源|数据来源|来源)[：:\s]')
+
+
+def parse_pages(spec, total):
+    """'10-30,45' → 0-based page index set"""
+    if not spec:
+        return set(range(total))
+    pages = set()
+    for part in spec.split(','):
+        part = part.strip()
+        if '-' in part:
+            a, b = part.split('-', 1)
+            pages.update(range(int(a) - 1, int(b)))
+        else:
+            pages.add(int(part) - 1)
+    return pages
+
+
+def find_figures_by_caption(doc, pages_set, outdir, dpi=150):
+    """主模式：通过图注文字定位图表区域并渲染截图。"""
+    figures = []
+    os.makedirs(outdir, exist_ok=True)
+    fig_counter = 0
+
+    for page_num in sorted(pages_set):
+        if page_num >= len(doc):
+            continue
+        page = doc[page_num]
+        blocks = page.get_text("blocks")  # (x0,y0,x1,y1,text,bno,btype)
+        page_w = page.rect.width
+
+        # 找本页所有图注块
+        caption_blocks = []
+        for blk in blocks:
+            x0, y0, x1, y1, text, bno, btype = blk
+            if btype == 0 and CAPTION_RE.match(text.strip()):
+                caption_blocks.append(blk)
+
+        for cap_blk in caption_blocks:
+            cx0, cy0, cx1, cy1, cap_text, _, _ = cap_blk
+            cap_text = cap_text.strip().split('\n')[0][:120]
+
+            # 资料来源行：图注下方60px内
+            src_bottom = cy1
+            for blk in blocks:
+                bx0, by0, bx1, by1, btext, _, btype = blk
+                if btype == 0 and cy0 <= by0 <= cy1 + 60:
+                    if SOURCE_RE.match(btext.strip()):
+                        src_bottom = by1
+                        break
+
+            # 图表顶部：向上找最近的非来源文本块底边
+            fig_top = 0
+            for blk in blocks:
+                bx0, by0, bx1, by1, btext, _, btype = blk
+                if by1 <= cy0 + 2 and by1 > fig_top:
+                    if btype == 0 and not SOURCE_RE.match(btext.strip()):
+                        fig_top = by1
+
+            clip = fitz.Rect(0, max(0, fig_top - 4), page_w, src_bottom + 6)
+            if clip.height < 30:
+                continue
+
+            fig_counter += 1
+            fig_id = f"p{page_num + 1:03d}_f{fig_counter:02d}"
+            out_path = os.path.join(outdir, f"{fig_id}.png")
+
+            mat = fitz.Matrix(dpi / 72, dpi / 72)
+            pix = page.get_pixmap(matrix=mat, clip=clip, colorspace=fitz.csRGB, alpha=False)
+            pix.save(out_path)
+
+            figures.append({
+                "id": fig_id,
+                "page": page_num + 1,
+                "caption": cap_text,
+                "img": os.path.abspath(out_path),
+                "clip": [round(v, 1) for v in [clip.x0, clip.y0, clip.x1, clip.y1]],
+                "type": None,        # AI填: "data_chart"|"diagram"|"table"|"skip"
+                "chart_type": None,  # AI填: "bar"|"line"|"pie"|"area"|"scatter"
+                "data": None,        # AI填: {x_label, y_label, series:[{name,values,x}]}
+                "note": ""           # AI填: "ok"|"partial — ..."|"unreadable"
+            })
+
+    return figures
+
+
+def find_all_images(doc, pages_set, outdir, dpi=150):
+    """备用模式(--all-images)：直接提取PDF内嵌图片对象。"""
+    figures = []
+    os.makedirs(outdir, exist_ok=True)
+    fig_counter = 0
+
+    for page_num in sorted(pages_set):
+        if page_num >= len(doc):
+            continue
+        page = doc[page_num]
+        images = page.get_images(full=True)
+        for img_info in images:
+            xref = img_info[0]
+            img_data = doc.extract_image(xref)
+            if img_data["width"] < 100 or img_data["height"] < 60:
+                continue  # 跳过小图标
+            fig_counter += 1
+            fig_id = f"p{page_num + 1:03d}_img{fig_counter:02d}"
+            ext = img_data.get("ext", "png")
+            out_path = os.path.join(outdir, f"{fig_id}.{ext}")
+            with open(out_path, "wb") as f:
+                f.write(img_data["image"])
+            figures.append({
+                "id": fig_id, "page": page_num + 1, "caption": "",
+                "img": os.path.abspath(out_path), "clip": None,
+                "type": None, "chart_type": None, "data": None, "note": ""
+            })
+    return figures
+
+
+def main():
+    ap = argparse.ArgumentParser(description="PDF研报图表提取器")
+    ap.add_argument("pdf", help="输入PDF路径")
+    ap.add_argument("--outdir", default="figures", help="截图输出目录")
+    ap.add_argument("--out", default="figures.json", help="manifest输出路径")
+    ap.add_argument("--pages", help="页码范围，如 10-80 或 1,5,10-20")
+    ap.add_argument("--dpi", type=int, default=150, help="渲染DPI（默认150）")
+    ap.add_argument("--list-captions", action="store_true", help="仅列出图注，不渲染")
+    ap.add_argument("--all-images", action="store_true", help="提取所有内嵌图片（备用）")
+    args = ap.parse_args()
+
+    if not os.path.exists(args.pdf):
+        print(f"错误：找不到文件 {args.pdf}", file=sys.stderr); sys.exit(1)
+
+    doc = fitz.open(args.pdf)
+    pages_set = parse_pages(args.pages, len(doc))
+
+    if args.list_captions:
+        print(f"共 {len(doc)} 页，扫描范围：{len(pages_set)} 页\n")
+        count = 0
+        for pn in sorted(pages_set):
+            if pn >= len(doc): continue
+            for blk in doc[pn].get_text("blocks"):
+                x0, y0, x1, y1, text, bno, btype = blk
+                if btype == 0 and CAPTION_RE.match(text.strip()):
+                    count += 1
+                    print(f"  第{pn+1:3d}页  {text.strip().split(chr(10))[0][:80]}")
+        print(f"\n共找到 {count} 个图表（用 --pages 过滤范围，再运行提取）")
+        doc.close(); return
+
+    if args.all_images:
+        figures = find_all_images(doc, pages_set, args.outdir, dpi=args.dpi)
+    else:
+        figures = find_figures_by_caption(doc, pages_set, args.outdir, dpi=args.dpi)
+    doc.close()
+
+    manifest = {"figures": figures}
+    with open(args.out, 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+    print(f"提取完成：{len(figures)} 个图表 → {args.outdir}/")
+    print(f"manifest → {args.out}")
+    print("\n下一步：在Claude Code会话中逐图用 Read 工具查看，填入 type/chart_type/data 字段")
+
+
+if __name__ == "__main__":
+    main()
