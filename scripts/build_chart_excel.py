@@ -149,10 +149,11 @@ def make_chart(ws, fig, dr, dc, n_rows, n_series):
 
     data = fig.get("data") or {}
     if chart_type not in ("pie",):
-        ch.y_axis.title = data.get("y_label", "")
+        ch.y_axis.title = None          # 无纵轴标题（单位在数据表格里）
         ch.x_axis.title = data.get("x_label", "")
         ch.x_axis.delete = False
-        ch.y_axis.delete = False
+        ch.y_axis.delete = True         # 删除纵轴（刻度+轴线），仿原图
+        ch.y_axis.majorGridlines = None # 无网格线，仿原图
 
     for s in range(n_series):
         col = dc + 1 + s
